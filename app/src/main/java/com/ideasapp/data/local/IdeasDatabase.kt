@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.ideasapp.domain.model.FolderKind
 import java.util.UUID
 
@@ -13,9 +15,12 @@ import java.util.UUID
         ProjectEntity::class,
         FolderEntity::class,
         EntryEntity::class,
-        FeedbackTermEntity::class
+        FeedbackTermEntity::class,
+        ProjectMemoryEntity::class,
+        MemoryFactEntity::class,
+        InsightReportEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class IdeasDatabase : RoomDatabase() {
@@ -24,9 +29,72 @@ abstract class IdeasDatabase : RoomDatabase() {
     abstract fun folderDao(): FolderDao
     abstract fun entryDao(): EntryDao
     abstract fun feedbackTermDao(): FeedbackTermDao
+    abstract fun projectMemoryDao(): ProjectMemoryDao
+    abstract fun memoryFactDao(): MemoryFactDao
+    abstract fun insightReportDao(): InsightReportDao
 
     companion object {
         private const val DB_NAME = "ideasapp.db"
+
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `project_memory` (
+                        `id` TEXT NOT NULL,
+                        `scopeType` TEXT NOT NULL,
+                        `scopeId` TEXT NOT NULL,
+                        `summary` TEXT NOT NULL,
+                        `vocabularyCsv` TEXT NOT NULL,
+                        `toneNotes` TEXT NOT NULL,
+                        `progressNotes` TEXT NOT NULL,
+                        `entryCountAtUpdate` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_project_memory_scopeType_scopeId` ON `project_memory` (`scopeType`, `scopeId`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `memory_facts` (
+                        `id` TEXT NOT NULL,
+                        `factText` TEXT NOT NULL,
+                        `linkedDepartmentId` TEXT,
+                        `linkedProjectId` TEXT,
+                        `linkedFolderId` TEXT,
+                        `source` TEXT NOT NULL,
+                        `confidence` REAL NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_memory_facts_createdAt` ON `memory_facts` (`createdAt`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `insight_reports` (
+                        `id` TEXT NOT NULL,
+                        `periodLabel` TEXT NOT NULL,
+                        `headline` TEXT NOT NULL,
+                        `progressSummary` TEXT NOT NULL,
+                        `patternsDetected` TEXT NOT NULL,
+                        `suggestionsJson` TEXT NOT NULL,
+                        `questionsJson` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_insight_reports_createdAt` ON `insight_reports` (`createdAt`)"
+                )
+            }
+        }
 
         fun create(context: Context): IdeasDatabase {
             return Room.databaseBuilder(
@@ -34,7 +102,7 @@ abstract class IdeasDatabase : RoomDatabase() {
                 IdeasDatabase::class.java,
                 DB_NAME
             )
-                .fallbackToDestructiveMigration()
+                .addMigrations(MIGRATION_1_2)
                 .build()
         }
 

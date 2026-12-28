@@ -163,3 +163,66 @@ interface FeedbackTermDao {
     @Query("DELETE FROM feedback_terms")
     suspend fun clearAll()
 }
+
+@Dao
+interface ProjectMemoryDao {
+    @Query("SELECT * FROM project_memory ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<ProjectMemoryEntity>>
+
+    @Query("SELECT * FROM project_memory ORDER BY updatedAt DESC")
+    suspend fun getAll(): List<ProjectMemoryEntity>
+
+    @Query("SELECT * FROM project_memory WHERE scopeType = :scopeType AND scopeId = :scopeId LIMIT 1")
+    suspend fun find(scopeType: String, scopeId: String): ProjectMemoryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(memory: ProjectMemoryEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(memories: List<ProjectMemoryEntity>)
+
+    @Query("DELETE FROM project_memory")
+    suspend fun clearAll()
+}
+
+@Dao
+interface MemoryFactDao {
+    @Query("SELECT * FROM memory_facts ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<MemoryFactEntity>>
+
+    @Query("SELECT * FROM memory_facts ORDER BY createdAt DESC")
+    suspend fun getAll(): List<MemoryFactEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(fact: MemoryFactEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(facts: List<MemoryFactEntity>)
+
+    @Query("DELETE FROM memory_facts WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM memory_facts")
+    suspend fun clearAll()
+}
+
+@Dao
+interface InsightReportDao {
+    @Query("SELECT * FROM insight_reports ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<InsightReportEntity>>
+
+    @Query("SELECT * FROM insight_reports ORDER BY createdAt DESC LIMIT 1")
+    suspend fun getLatest(): InsightReportEntity?
+
+    @Query("SELECT * FROM insight_reports ORDER BY createdAt DESC")
+    suspend fun getAll(): List<InsightReportEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(report: InsightReportEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(reports: List<InsightReportEntity>)
+
+    @Query("DELETE FROM insight_reports")
+    suspend fun clearAll()
+}

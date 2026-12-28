@@ -73,6 +73,7 @@ fun CaptureScreen(
     onProcessText: () -> Unit,
     onSaveApiKeyInline: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenBrain: () -> Unit = {},
     onEntryClick: (EntryEntity) -> Unit,
     onToggleEntryDone: (EntryEntity) -> Unit,
     onQuickDateChange: (EntryEntity) -> Unit,
@@ -140,6 +141,49 @@ fun CaptureScreen(
                         },
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
+                }
+            }
+        }
+
+        // Subtle live AI Memory indicator pill
+        if (uiState.memoryFacts.isNotEmpty() || uiState.projectMemories.isNotEmpty()) {
+            item {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onOpenBrain() },
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                "AI Memory active: ${uiState.memoryFacts.size} rule(s) · ${uiState.projectMemories.count { it.scopeType == "PROJECT" }} project profile(s)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                        Text(
+                            "Open",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
         }

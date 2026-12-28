@@ -28,6 +28,7 @@ data class AppSettings(
     val laterDefaultBucket: DateBucket = DateBucket.NONE,
     val dailyDigestEnabled: Boolean = true,
     val dailyDigestHour: Int = 9,
+    val autoBrainStudyEnabled: Boolean = true,
     val apiCallsThisMonth: Int = 0,
     val apiUsageMonthKey: String = ""
 )
@@ -44,6 +45,7 @@ class SettingsStore(private val context: Context) {
         val LATER_DEFAULT_BUCKET = stringPreferencesKey("later_default_bucket")
         val DAILY_DIGEST_ENABLED = booleanPreferencesKey("daily_digest_enabled")
         val DAILY_DIGEST_HOUR = intPreferencesKey("daily_digest_hour")
+        val AUTO_BRAIN_STUDY_ENABLED = booleanPreferencesKey("auto_brain_study_enabled")
         val API_CALLS_MONTH = intPreferencesKey("api_calls_month")
         val API_MONTH_KEY = stringPreferencesKey("api_month_key")
     }
@@ -63,6 +65,7 @@ class SettingsStore(private val context: Context) {
             laterDefaultBucket = DateBucket.fromString(prefs[Keys.LATER_DEFAULT_BUCKET]),
             dailyDigestEnabled = prefs[Keys.DAILY_DIGEST_ENABLED] ?: true,
             dailyDigestHour = (prefs[Keys.DAILY_DIGEST_HOUR] ?: 9).coerceIn(5, 22),
+            autoBrainStudyEnabled = prefs[Keys.AUTO_BRAIN_STUDY_ENABLED] ?: true,
             apiCallsThisMonth = calls,
             apiUsageMonthKey = currentMonth
         )
@@ -104,6 +107,10 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setDailyDigestHour(hour: Int) {
         context.dataStore.edit { it[Keys.DAILY_DIGEST_HOUR] = hour.coerceIn(5, 22) }
+    }
+
+    suspend fun setAutoBrainStudyEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_BRAIN_STUDY_ENABLED] = enabled }
     }
 
     suspend fun incrementApiCalls() {

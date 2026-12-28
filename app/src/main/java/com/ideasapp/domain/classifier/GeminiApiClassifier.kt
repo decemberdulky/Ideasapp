@@ -328,6 +328,9 @@ class GeminiApiClassifier(
         weekEndDay: WeekEndDay,
         isAudio: Boolean
     ): String {
+        val memByProj = taxonomy.memories.filter { it.scopeType == "PROJECT" }.associateBy { it.scopeId }
+        val globalMem = taxonomy.memories.firstOrNull { it.scopeType == "GLOBAL" }
+
         val taxonomySummary = buildString {
             for (dept in taxonomy.departments) {
                 appendLine("Department id=\"${dept.id}\" name=\"${dept.name}\" keywords=\"${dept.keywordsCsv}\"")
@@ -335,10 +338,28 @@ class GeminiApiClassifier(
                 for (proj in projs) {
                     val folders = taxonomy.folders.filter { it.projectId == proj.id }
                         .joinToString(", ") { "${it.name}(id=${it.id},kind=${it.kind})" }
-                    appendLine("  Project id=\"${proj.id}\" name=\"${proj.name}\" keywords=\"${proj.keywordsCsv}\" folders=[$folders]")
+                    val mem = memByProj[proj.id]
+                    val memExtra = if (mem != null && (mem.summary.isNotBlank() || mem.vocabularyCsv.isNotBlank())) {
+                        " | AI_KNOWS: \"${mem.summary.take(120)}\" vocab=[${mem.vocabularyCsv}]"
+                    } else ""
+                    appendLine("  Project id=\"${proj.id}\" name=\"${proj.name}\" keywords=\"${proj.keywordsCsv}\" folders=[$folders]$memExtra")
                 }
             }
         }
+
+        val userProfileBlock = if (globalMem != null && (globalMem.summary.isNotBlank() || globalMem.toneNotes.isNotBlank())) {
+            """
+Learned User Profile & Tone:
+- Summary: ${globalMem.summary}
+- Tone & habits: ${globalMem.toneNotes}
+- Active focus: ${globalMem.progressNotes}
+            """.trimIndent()
+        } else ""
+
+        val factsBlock = if (taxonomy.learnedFacts.isNotEmpty()) {
+            "Learned Routing Rules (ALWAYS respect these!):\n" +
+                taxonomy.learnedFacts.take(20).joinToString("\n") { "- ${it.factText}" }
+        } else ""
 
         val audioLine = if (isAudio) {
             "First transcribe the ENTIRE English audio accurately into \"fullTranscript\" (understand Indian English accents naturally). "
@@ -353,8 +374,12 @@ Department -> Project -> Folder (default labels: IDEAS, ACTIONS, TODOS, LATER).
 Current local date-time: ${now.toLocalDate()} ${now.toLocalTime().withSecond(0).withNano(0)}.
 Week ends on: ${weekEndDay.displayName}.
 
-Existing taxonomy:
+Existing taxonomy (enriched with learned AI memory):
 $taxonomySummary
+
+$userProfileBlock
+
+$factsBlock
 
 Instructions:
 1. $audioLine

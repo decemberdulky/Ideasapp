@@ -8,8 +8,15 @@ import com.ideasapp.data.AppContainer
 import com.ideasapp.data.local.DepartmentEntity
 import com.ideasapp.data.local.EntryEntity
 import com.ideasapp.data.local.FolderEntity
+import com.ideasapp.data.local.InsightReportEntity
+import com.ideasapp.data.local.MemoryFactEntity
 import com.ideasapp.data.local.ProjectEntity
+import com.ideasapp.data.local.ProjectMemoryEntity
 import com.ideasapp.data.preferences.AppSettings
+import com.ideasapp.domain.brain.BrainQuestion
+import com.ideasapp.domain.brain.BrainResponseParser
+import com.ideasapp.domain.brain.BrainStudyInput
+import com.ideasapp.domain.brain.BrainSuggestion
 import com.ideasapp.domain.model.ClassifierTier
 import com.ideasapp.domain.model.DateBucket
 import com.ideasapp.domain.model.DateHorizonResolver
@@ -20,6 +27,7 @@ import com.ideasapp.domain.model.GeminiModel
 import com.ideasapp.domain.model.ParsedDraftItem
 import com.ideasapp.domain.model.TaxonomySnapshot
 import com.ideasapp.domain.model.WeekEndDay
+import com.ideasapp.notifications.BrainStudyWorker
 import com.ideasapp.notifications.DailyDigestWorker
 import com.ideasapp.notifications.NotificationHelper
 import com.ideasapp.speech.VoiceState
@@ -56,6 +64,9 @@ data class MainUiState(
     val folders: List<FolderEntity> = emptyList(),
     val entries: List<EntryEntity> = emptyList(),
     val inboxEntries: List<EntryEntity> = emptyList(),
+    val projectMemories: List<ProjectMemoryEntity> = emptyList(),
+    val memoryFacts: List<MemoryFactEntity> = emptyList(),
+    val insightReports: List<InsightReportEntity> = emptyList(),
     val settings: AppSettings = AppSettings(),
     val hasGeminiKey: Boolean = false
 ) {
@@ -78,7 +89,7 @@ data class MainUiState(
         return if (parts.isEmpty()) "Unassigned" else parts.joinToString(" › ")
     }
 
-    fun snapshot(): TaxonomySnapshot = TaxonomySnapshot(departments, projects, folders)
+    fun snapshot(): TaxonomySnapshot = TaxonomySnapshot(departments, projects, folders, emptyList(), projectMemories, memoryFacts)
 }
 
 class MainViewModel(
@@ -96,6 +107,9 @@ class MainViewModel(
 
     private val _isProcessing = MutableStateFlow(false)
     val isProcessing: StateFlow<Boolean> = _isProcessing.asStateFlow()
+
+    private val _isStudying = MutableStateFlow(false)
+    val isStudying: StateFlow<Boolean> = _isStudying.asStateFlow()
 
     private val _processingMessage = MutableStateFlow("Processing with Gemini AI…")
     val processingMessage: StateFlow<String> = _processingMessage.asStateFlow()
@@ -115,6 +129,12 @@ class MainViewModel(
     private val _backupExportText = MutableStateFlow<String?>(null)
     val backupExportText: StateFlow<String?> = _backupExportText.asStateFlow()
 
+    private val brainFlow = combine(
+        container.repository.observeMemories(),
+        container.repository.observeFacts(),
+        container.repository.observeInsightReports()
+    ) { memories, facts, reports -> Triple(memories, facts, reports) }
+
     val uiState: StateFlow<MainUiState> = combine(
         container.repository.observeDepartments(),
         container.repository.observeProjects(),
@@ -123,8 +143,11 @@ class MainViewModel(
         combine(
             container.repository.observeInbox(),
             container.settingsStore.settingsFlow,
-            _hasGeminiKey
-        ) { inbox, settings, hasKey -> Triple(inbox, settings, hasKey) }
+            _hasGeminiKey,
+            brainFlow
+        ) { inbox, settings, hasKey, brain ->
+            Quad(inbox, settings, hasKey, brain)
+        }
     ) { depts, projs, folders, entries, extra ->
         MainUiState(
             departments = depts,
@@ -133,13 +156,18 @@ class MainViewModel(
             entries = entries,
             inboxEntries = extra.first,
             settings = extra.second,
-            hasGeminiKey = extra.third
+            hasGeminiKey = extra.third,
+            projectMemories = extra.fourth.first,
+            memoryFacts = extra.fourth.second,
+            insightReports = extra.fourth.third
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = MainUiState(hasGeminiKey = container.apiKeyCipher.hasApiKey())
     )
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     fun updateCaptureInput(text: String) {
         _captureInput.value = text
@@ -314,6 +342,9 @@ class MainViewModel(
             if (saved.reminderEnabled) {
                 container.reminderScheduler.scheduleForEntry(saved)
             }
+            if (completelyFiled) {
+                container.repository.absorbVocabularyIntoProject(projId, "${saved.title} ${saved.rawText}")
+            }
             savedIds.add(saved.id)
         }
 
@@ -418,8 +449,20 @@ class MainViewModel(
             )
             container.repository.updateEntry(updated)
             container.repository.recordFeedback(entry.rawText, departmentId, projectId, folderId)
+            container.repository.absorbVocabularyIntoProject(projectId, "${entry.title} ${entry.rawText}")
+            val newLoc = uiState.value.locationLabel(updated)
+            val movedDifferent = entry.departmentId != departmentId || entry.projectId != projectId
+            if (movedDifferent && entry.title.isNotBlank()) {
+                container.repository.addMemoryFact(
+                    factText = "Notes like \"${entry.title.take(60)}\" belong in $newLoc",
+                    source = "AUTO_LEARN",
+                    linkedDepartmentId = departmentId,
+                    linkedProjectId = projectId,
+                    linkedFolderId = folderId
+                )
+            }
             if (!keepInReview) {
-                _events.tryEmit(UiEvent("Filed to ${uiState.value.locationLabel(updated)}"))
+                _events.tryEmit(UiEvent("Filed to $newLoc"))
             }
         }
     }
@@ -691,6 +734,118 @@ class MainViewModel(
                     _events.tryEmit(UiEvent("Import failed: ${err.message?.take(80)}"))
                 }
             )
+        }
+    }
+
+    fun runBrainStudyNow() {
+        val current = uiState.value
+        val apiKey = container.apiKeyCipher.getApiKey()
+        if (apiKey.isNullOrBlank()) {
+            _events.tryEmit(UiEvent("Add your Google Gemini API key first to study your notes."))
+            return
+        }
+        if (current.settings.offlineOnly) {
+            _events.tryEmit(UiEvent("Turn off Offline-Only Mode in Settings to run AI Brain study."))
+            return
+        }
+        if (current.entries.isEmpty()) {
+            _events.tryEmit(UiEvent("Capture a couple of notes first so I have something to study!"))
+            return
+        }
+        viewModelScope.launch {
+            _isStudying.value = true
+            try {
+                val tax = container.repository.getTaxonomySnapshot()
+                val input = BrainStudyInput(
+                    departments = tax.departments,
+                    projects = tax.projects,
+                    folders = tax.folders,
+                    entries = current.entries,
+                    existingMemories = tax.memories,
+                    existingFacts = tax.learnedFacts,
+                    latestReport = current.insightReports.firstOrNull()
+                )
+                val res = container.brainAnalyzer.study(input, apiKey, current.settings.geminiModel)
+                res.fold(
+                    onSuccess = { study ->
+                        container.repository.saveBrainStudyResult(
+                            study.memoryUpdates,
+                            study.newFacts,
+                            study.report
+                        )
+                        container.settingsStore.incrementApiCalls()
+                        _events.tryEmit(
+                            UiEvent("AI Brain updated! Learned ${study.newFacts.size} new rule(s) & ${study.memoryUpdates.size} profile(s).")
+                        )
+                    },
+                    onFailure = { err ->
+                        _events.tryEmit(UiEvent(err.message ?: "AI Brain study failed."))
+                    }
+                )
+            } finally {
+                _isStudying.value = false
+            }
+        }
+    }
+
+    fun answerBrainQuestion(report: InsightReportEntity, question: BrainQuestion, answer: String) {
+        viewModelScope.launch {
+            val updatedQuestions = BrainResponseParser.decodeQuestions(report.questionsJson).map { q ->
+                if (q.id == question.id) q.copy(answered = true, userAnswer = answer) else q
+            }
+            container.repository.updateInsightReport(
+                report.copy(questionsJson = BrainResponseParser.encodeQuestions(updatedQuestions))
+            )
+            container.repository.addMemoryFact(
+                factText = "Q: ${question.question} → A: $answer",
+                source = "USER_ANSWER"
+            )
+            _events.tryEmit(UiEvent("Saved to AI Brain memory!"))
+        }
+    }
+
+    fun applyBrainSuggestion(report: InsightReportEntity, suggestion: BrainSuggestion) {
+        viewModelScope.launch {
+            if (suggestion.actionType == "CREATE_PROJECT" && !suggestion.projectName.isNullOrBlank()) {
+                val targetDept = uiState.value.departments.firstOrNull {
+                    it.name.equals(suggestion.departmentName?.trim(), ignoreCase = true)
+                } ?: uiState.value.departments.firstOrNull()
+                if (targetDept != null) {
+                    container.repository.addProjectWithDefaultFolders(
+                        departmentId = targetDept.id,
+                        name = suggestion.projectName.trim(),
+                        keywordsCsv = suggestion.projectName.trim().lowercase()
+                    )
+                }
+            }
+            val updatedSuggestions = BrainResponseParser.decodeSuggestions(report.suggestionsJson).map { s ->
+                if (s.title == suggestion.title && s.description == suggestion.description) s.copy(applied = true) else s
+            }
+            container.repository.updateInsightReport(
+                report.copy(suggestionsJson = BrainResponseParser.encodeSuggestions(updatedSuggestions))
+            )
+            _events.tryEmit(UiEvent("Applied suggestion: ${suggestion.title}"))
+        }
+    }
+
+    fun addManualRule(ruleText: String) {
+        viewModelScope.launch {
+            container.repository.addMemoryFact(ruleText, source = "USER_ANSWER")
+            _events.tryEmit(UiEvent("AI Brain learned your new rule!"))
+        }
+    }
+
+    fun deleteMemoryFact(factId: String) {
+        viewModelScope.launch {
+            container.repository.deleteMemoryFact(factId)
+            _events.tryEmit(UiEvent("Removed rule"))
+        }
+    }
+
+    fun setAutoBrainStudyEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsStore.setAutoBrainStudyEnabled(enabled)
+            BrainStudyWorker.schedule(appContext, enabled)
         }
     }
 

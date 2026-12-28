@@ -16,8 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.FolderCopy
-import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -41,13 +41,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ideasapp.data.local.EntryEntity
+import com.ideasapp.domain.brain.BrainResponseParser
 import com.ideasapp.domain.model.DateBucket
 import com.ideasapp.notifications.NotificationHelper
 import com.ideasapp.ui.components.DateHorizonPickerSheet
+import com.ideasapp.ui.screens.AIBrainScreen
 import com.ideasapp.ui.screens.BrowseScreen
 import com.ideasapp.ui.screens.CaptureScreen
 import com.ideasapp.ui.screens.EntryDetailSheet
-import com.ideasapp.ui.screens.InboxScreen
 import com.ideasapp.ui.screens.ReviewWizardSheet
 import com.ideasapp.ui.screens.ScheduleScreen
 import com.ideasapp.ui.screens.SettingsScreen
@@ -58,7 +59,7 @@ enum class AppTab(val label: String, val icon: ImageVector) {
     CAPTURE("Capture", Icons.Rounded.Mic),
     SCHEDULE("Schedule", Icons.Rounded.CalendarMonth),
     BROWSE("Browse", Icons.Rounded.FolderCopy),
-    INBOX("Inbox", Icons.Rounded.Inbox),
+    BRAIN("AI Brain", Icons.Rounded.Psychology),
     SETTINGS("Settings", Icons.Rounded.Settings)
 }
 
@@ -81,6 +82,7 @@ class MainActivity : ComponentActivity() {
                 val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
                 val captureInput by viewModel.captureInput.collectAsStateWithLifecycle()
                 val isProcessing by viewModel.isProcessing.collectAsStateWithLifecycle()
+                val isStudying by viewModel.isStudying.collectAsStateWithLifecycle()
                 val processingMessage by viewModel.processingMessage.collectAsStateWithLifecycle()
                 val reviewState by viewModel.reviewState.collectAsStateWithLifecycle()
                 val selectedEntryId by viewModel.selectedEntryId.collectAsStateWithLifecycle()
@@ -127,18 +129,22 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val unansweredCount = uiState.insightReports.firstOrNull()?.let { report ->
+                    BrainResponseParser.decodeQuestions(report.questionsJson).count { !it.answered }
+                } ?: 0
+
                 Scaffold(
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     bottomBar = {
                         NavigationBar {
                             AppTab.entries.forEach { tab ->
-                                val showBadge = tab == AppTab.INBOX && uiState.inboxEntries.isNotEmpty()
+                                val showBadge = tab == AppTab.BRAIN && unansweredCount > 0
                                 NavigationBarItem(
                                     selected = activeTab == tab,
                                     onClick = { activeTab = tab },
                                     icon = {
                                         if (showBadge) {
-                                            BadgedBox(badge = { Badge { Text("${uiState.inboxEntries.size}") } }) {
+                                            BadgedBox(badge = { Badge { Text("$unansweredCount") } }) {
                                                 Icon(tab.icon, contentDescription = tab.label)
                                             }
                                         } else {
@@ -172,6 +178,7 @@ class MainActivity : ComponentActivity() {
                                 onProcessText = { viewModel.processTextAndAutoFile() },
                                 onSaveApiKeyInline = viewModel::saveGeminiApiKey,
                                 onOpenSettings = { activeTab = AppTab.SETTINGS },
+                                onOpenBrain = { activeTab = AppTab.BRAIN },
                                 onEntryClick = { viewModel.openEntry(it.id) },
                                 onToggleEntryDone = viewModel::toggleEntryDone,
                                 onQuickDateChange = { quickDateEntry = it }
@@ -200,16 +207,14 @@ class MainActivity : ComponentActivity() {
                                 onDeleteFolder = viewModel::deleteFolder
                             )
 
-                            AppTab.INBOX -> InboxScreen(
+                            AppTab.BRAIN -> AIBrainScreen(
                                 uiState = uiState,
-                                isAnalyzing = isProcessing,
-                                onEntryClick = { viewModel.openEntry(it.id) },
-                                onConfirmLocation = { entry, d, p, f ->
-                                    viewModel.updateEntryLocationAndConfirm(entry, d, p, f, keepInReview = false)
-                                },
-                                onDateClick = { quickDateEntry = it },
-                                onDelete = viewModel::deleteEntry,
-                                onResortWithGemini = viewModel::resortEntryWithGemini
+                                isStudying = isStudying,
+                                onRunStudyNow = viewModel::runBrainStudyNow,
+                                onAnswerQuestion = viewModel::answerBrainQuestion,
+                                onApplySuggestion = viewModel::applyBrainSuggestion,
+                                onAddManualRule = viewModel::addManualRule,
+                                onDeleteFact = viewModel::deleteMemoryFact
                             )
 
                             AppTab.SETTINGS -> SettingsScreen(
@@ -227,6 +232,7 @@ class MainActivity : ComponentActivity() {
                                 onSetWeekEndDay = viewModel::setWeekEndDay,
                                 onSetLaterDefaultBucket = viewModel::setLaterDefaultBucket,
                                 onSetDailyDigestEnabled = viewModel::setDailyDigestEnabled,
+                                onSetAutoBrainStudyEnabled = viewModel::setAutoBrainStudyEnabled,
                                 onSendTestNotification = viewModel::sendTestNotification,
                                 onExportBackup = viewModel::exportBackup,
                                 onClearBackupExport = viewModel::clearBackupExport,

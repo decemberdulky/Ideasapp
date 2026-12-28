@@ -74,6 +74,7 @@ fun SettingsScreen(
     onSetWeekEndDay: (WeekEndDay) -> Unit,
     onSetLaterDefaultBucket: (DateBucket) -> Unit,
     onSetDailyDigestEnabled: (Boolean) -> Unit,
+    onSetAutoBrainStudyEnabled: (Boolean) -> Unit = {},
     onSendTestNotification: () -> Unit,
     onExportBackup: () -> Unit,
     onClearBackupExport: () -> Unit,
@@ -217,6 +218,22 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Daily AI Brain Study", fontWeight = FontWeight.Medium)
+                        Text(
+                            "Automatically studies new notes every evening (1 request/day)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = settings.autoBrainStudyEnabled, onCheckedChange = onSetAutoBrainStudyEnabled)
+                }
             }
         }
 

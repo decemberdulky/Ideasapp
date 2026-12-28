@@ -10,6 +10,7 @@
 -keep class com.ideasapp.data.repository.IdeasBackupPayload { *; }
 -keep class com.ideasapp.domain.classifier.GeminiClassificationPayload { *; }
 -keep class com.ideasapp.domain.classifier.GeminiClassifiedItem { *; }
+-keep class com.ideasapp.domain.brain.** { *; }
 
 # Room database & WorkManager workers
 -keep class * extends androidx.room.RoomDatabase { *; }

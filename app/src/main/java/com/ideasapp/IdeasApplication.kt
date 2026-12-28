@@ -3,6 +3,7 @@ package com.ideasapp
 import android.app.Application
 import com.ideasapp.data.AppContainer
 import com.ideasapp.data.local.IdeasDatabase
+import com.ideasapp.notifications.BrainStudyWorker
 import com.ideasapp.notifications.DailyDigestWorker
 import com.ideasapp.notifications.NotificationHelper
 import kotlinx.coroutines.CoroutineScope
@@ -29,6 +30,10 @@ class IdeasApplication : Application() {
                 context = this@IdeasApplication,
                 enabled = settings.dailyDigestEnabled,
                 hourOfDay = settings.dailyDigestHour
+            )
+            BrainStudyWorker.schedule(
+                context = this@IdeasApplication,
+                enabled = settings.autoBrainStudyEnabled
             )
             val active = container.repository.getEntriesWithActiveReminders()
             container.reminderScheduler.rescheduleAll(active)

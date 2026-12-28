@@ -108,3 +108,52 @@ data class FeedbackTermEntity(
     val targetId: String,
     val weight: Int = 1
 )
+
+@Serializable
+@Entity(
+    tableName = "project_memory",
+    indices = [Index(value = ["scopeType", "scopeId"], unique = true)]
+)
+data class ProjectMemoryEntity(
+    @PrimaryKey val id: String,
+    val scopeType: String, // GLOBAL | DEPT | PROJECT
+    val scopeId: String = "", // "" for GLOBAL, else dept/project id
+    val summary: String = "",
+    val vocabularyCsv: String = "",
+    val toneNotes: String = "",
+    val progressNotes: String = "",
+    val entryCountAtUpdate: Int = 0,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+@Entity(
+    tableName = "memory_facts",
+    indices = [Index("createdAt")]
+)
+data class MemoryFactEntity(
+    @PrimaryKey val id: String,
+    val factText: String,
+    val linkedDepartmentId: String? = null,
+    val linkedProjectId: String? = null,
+    val linkedFolderId: String? = null,
+    val source: String = "AUTO_LEARN", // AUTO_LEARN | USER_ANSWER | AI_STUDY
+    val confidence: Float = 0.9f,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+@Entity(
+    tableName = "insight_reports",
+    indices = [Index("createdAt")]
+)
+data class InsightReportEntity(
+    @PrimaryKey val id: String,
+    val periodLabel: String,
+    val headline: String,
+    val progressSummary: String,
+    val patternsDetected: String,
+    val suggestionsJson: String = "[]",
+    val questionsJson: String = "[]",
+    val createdAt: Long = System.currentTimeMillis()
+)

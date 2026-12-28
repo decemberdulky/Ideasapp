@@ -5,7 +5,10 @@ import com.ideasapp.data.local.EntryEntity
 import com.ideasapp.data.local.FeedbackTermEntity
 import com.ideasapp.data.local.FolderEntity
 import com.ideasapp.data.local.IdeasDatabase
+import com.ideasapp.data.local.InsightReportEntity
+import com.ideasapp.data.local.MemoryFactEntity
 import com.ideasapp.data.local.ProjectEntity
+import com.ideasapp.data.local.ProjectMemoryEntity
 import com.ideasapp.domain.model.ClassifierTier
 import com.ideasapp.domain.model.DateBucket
 import com.ideasapp.domain.model.EntryStatus
@@ -22,13 +25,90 @@ class IdeasRepository(private val db: IdeasDatabase) {
     fun observeFolders(): Flow<List<FolderEntity>> = db.folderDao().observeAll()
     fun observeEntries(): Flow<List<EntryEntity>> = db.entryDao().observeAll()
     fun observeInbox(): Flow<List<EntryEntity>> = db.entryDao().observeInbox()
+    fun observeMemories(): Flow<List<ProjectMemoryEntity>> = db.projectMemoryDao().observeAll()
+    fun observeFacts(): Flow<List<MemoryFactEntity>> = db.memoryFactDao().observeAll()
+    fun observeInsightReports(): Flow<List<InsightReportEntity>> = db.insightReportDao().observeAll()
+
+    suspend fun getAllEntries(): List<EntryEntity> = db.entryDao().getAll()
+    suspend fun getAllMemories(): List<ProjectMemoryEntity> = db.projectMemoryDao().getAll()
+    suspend fun getAllFacts(): List<MemoryFactEntity> = db.memoryFactDao().getAll()
+    suspend fun getLatestReport(): InsightReportEntity? = db.insightReportDao().getLatest()
 
     suspend fun getTaxonomySnapshot(): TaxonomySnapshot = TaxonomySnapshot(
         departments = db.departmentDao().getAll(),
         projects = db.projectDao().getAll(),
         folders = db.folderDao().getAll(),
-        feedbackTerms = db.feedbackTermDao().getAll()
+        feedbackTerms = db.feedbackTermDao().getAll(),
+        memories = db.projectMemoryDao().getAll(),
+        learnedFacts = db.memoryFactDao().getAll()
     )
+
+    suspend fun saveBrainStudyResult(
+        memories: List<ProjectMemoryEntity>,
+        facts: List<MemoryFactEntity>,
+        report: InsightReportEntity
+    ) {
+        if (memories.isNotEmpty()) db.projectMemoryDao().upsertAll(memories)
+        if (facts.isNotEmpty()) db.memoryFactDao().upsertAll(facts)
+        db.insightReportDao().upsert(report)
+    }
+
+    suspend fun updateInsightReport(report: InsightReportEntity) {
+        db.insightReportDao().upsert(report)
+    }
+
+    suspend fun addMemoryFact(
+        factText: String,
+        source: String = "USER_ANSWER",
+        linkedDepartmentId: String? = null,
+        linkedProjectId: String? = null,
+        linkedFolderId: String? = null
+    ) {
+        val trimmed = factText.trim()
+        if (trimmed.isEmpty()) return
+        db.memoryFactDao().upsert(
+            MemoryFactEntity(
+                id = UUID.randomUUID().toString(),
+                factText = trimmed,
+                linkedDepartmentId = linkedDepartmentId,
+                linkedProjectId = linkedProjectId,
+                linkedFolderId = linkedFolderId,
+                source = source,
+                confidence = if (source == "USER_ANSWER") 1.0f else 0.9f
+            )
+        )
+    }
+
+    suspend fun deleteMemoryFact(factId: String) {
+        db.memoryFactDao().deleteById(factId)
+    }
+
+    /**
+     * Instant zero-cost micro-learning: adds tokens from every saved/confirmed/moved note
+     * directly into that Project's living vocabulary memory so both AI & local routing sharpen immediately.
+     */
+    suspend fun absorbVocabularyIntoProject(projectId: String?, text: String) {
+        if (projectId == null || text.isBlank()) return
+        val tokens = extractFeedbackTokens(text)
+        if (tokens.isEmpty()) return
+        val existing = db.projectMemoryDao().find("PROJECT", projectId)
+        val merged = ((existing?.vocabularyCsv.orEmpty()) + "," + tokens.joinToString(","))
+            .split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct().take(28)
+            .joinToString(",")
+        db.projectMemoryDao().upsert(
+            ProjectMemoryEntity(
+                id = existing?.id ?: UUID.randomUUID().toString(),
+                scopeType = "PROJECT",
+                scopeId = projectId,
+                summary = existing?.summary.orEmpty(),
+                vocabularyCsv = merged,
+                toneNotes = existing?.toneNotes.orEmpty(),
+                progressNotes = existing?.progressNotes.orEmpty(),
+                entryCountAtUpdate = (existing?.entryCountAtUpdate ?: 0) + 1,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+    }
 
     suspend fun getEntryById(id: String): EntryEntity? = db.entryDao().getById(id)
 

@@ -3,13 +3,17 @@ package com.ideasapp.domain.model
 import com.ideasapp.data.local.DepartmentEntity
 import com.ideasapp.data.local.FeedbackTermEntity
 import com.ideasapp.data.local.FolderEntity
+import com.ideasapp.data.local.MemoryFactEntity
 import com.ideasapp.data.local.ProjectEntity
+import com.ideasapp.data.local.ProjectMemoryEntity
 
 data class TaxonomySnapshot(
     val departments: List<DepartmentEntity>,
     val projects: List<ProjectEntity>,
     val folders: List<FolderEntity>,
-    val feedbackTerms: List<FeedbackTermEntity> = emptyList()
+    val feedbackTerms: List<FeedbackTermEntity> = emptyList(),
+    val memories: List<ProjectMemoryEntity> = emptyList(),
+    val learnedFacts: List<MemoryFactEntity> = emptyList()
 )
 
 data class SuggestedDestination(

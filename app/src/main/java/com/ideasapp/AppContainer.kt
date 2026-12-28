@@ -6,6 +6,7 @@ import com.ideasapp.data.preferences.ApiKeyCipher
 import com.ideasapp.data.preferences.SettingsStore
 import com.ideasapp.data.repository.BackupManager
 import com.ideasapp.data.repository.IdeasRepository
+import com.ideasapp.domain.brain.BrainAnalyzer
 import com.ideasapp.domain.classifier.ClassifierOrchestrator
 import com.ideasapp.domain.classifier.GeminiApiClassifier
 import com.ideasapp.domain.classifier.LocalRuleClassifier
@@ -20,6 +21,7 @@ class AppContainer(context: Context) {
     val apiKeyCipher: ApiKeyCipher = ApiKeyCipher(context)
     val localClassifier: LocalRuleClassifier = LocalRuleClassifier()
     val geminiClassifier: GeminiApiClassifier = GeminiApiClassifier()
+    val brainAnalyzer: BrainAnalyzer = BrainAnalyzer()
     val orchestrator: ClassifierOrchestrator = ClassifierOrchestrator(
         localClassifier = localClassifier,
         geminiClassifier = geminiClassifier,
