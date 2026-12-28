@@ -1,0 +1,576 @@
+package com.ideasapp.ui.viewmodel
+
+import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.ideasapp.data.AppContainer
+import com.ideasapp.data.local.DepartmentEntity
+import com.ideasapp.data.local.EntryEntity
+import com.ideasapp.data.local.FolderEntity
+import com.ideasapp.data.local.ProjectEntity
+import com.ideasapp.data.preferences.AppSettings
+import com.ideasapp.domain.model.ClassifierTier
+import com.ideasapp.domain.model.DateBucket
+import com.ideasapp.domain.model.DateHorizonResolver
+import com.ideasapp.domain.model.EnglishLocale
+import com.ideasapp.domain.model.EntryStatus
+import com.ideasapp.domain.model.FolderKind
+import com.ideasapp.domain.model.GeminiModel
+import com.ideasapp.domain.model.ParsedDraftItem
+import com.ideasapp.domain.model.TaxonomySnapshot
+import com.ideasapp.domain.model.WeekEndDay
+import com.ideasapp.notifications.DailyDigestWorker
+import com.ideasapp.notifications.NotificationHelper
+import com.ideasapp.speech.VoiceState
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.time.LocalDateTime
+
+data class UiEvent(
+    val message: String,
+    val undoEntryId: String? = null
+)
+
+data class MainUiState(
+    val departments: List<DepartmentEntity> = emptyList(),
+    val projects: List<ProjectEntity> = emptyList(),
+    val folders: List<FolderEntity> = emptyList(),
+    val entries: List<EntryEntity> = emptyList(),
+    val inboxEntries: List<EntryEntity> = emptyList(),
+    val settings: AppSettings = AppSettings(),
+    val hasGeminiKey: Boolean = false
+) {
+    fun departmentName(id: String?): String? = departments.firstOrNull { it.id == id }?.name
+    fun projectName(id: String?): String? = projects.firstOrNull { it.id == id }?.name
+    fun folderById(id: String?): FolderEntity? = folders.firstOrNull { it.id == id }
+    fun folderName(id: String?): String? = folderById(id)?.name
+    fun folderKind(entry: EntryEntity): FolderKind {
+        val f = folderById(entry.folderId)
+        return if (f != null) FolderKind.fromString(f.kind) else FolderKind.fromString(entry.preferredFolderKind)
+    }
+
+    fun locationLabel(entry: EntryEntity): String {
+        val parts = listOfNotNull(
+            departmentName(entry.departmentId),
+            projectName(entry.projectId),
+            folderName(entry.folderId) ?: FolderKind.fromString(entry.preferredFolderKind).displayName
+        )
+        return if (parts.isEmpty()) "Unassigned" else parts.joinToString(" › ")
+    }
+
+    fun snapshot(): TaxonomySnapshot = TaxonomySnapshot(departments, projects, folders)
+}
+
+class MainViewModel(
+    private val appContext: Context,
+    private val container: AppContainer
+) : ViewModel() {
+
+    private val _hasGeminiKey = MutableStateFlow(container.apiKeyCipher.hasApiKey())
+    val hasGeminiKey: StateFlow<Boolean> = _hasGeminiKey.asStateFlow()
+
+    val voiceState: StateFlow<VoiceState> = container.voiceCaptureManager.state
+
+    private val _captureInput = MutableStateFlow("")
+    val captureInput: StateFlow<String> = _captureInput.asStateFlow()
+
+    private val _draftItems = MutableStateFlow<List<ParsedDraftItem>>(emptyList())
+    val draftItems: StateFlow<List<ParsedDraftItem>> = _draftItems.asStateFlow()
+
+    private val _isAnalyzing = MutableStateFlow(false)
+    val isAnalyzing: StateFlow<Boolean> = _isAnalyzing.asStateFlow()
+
+    private val _selectedEntryId = MutableStateFlow<String?>(null)
+    val selectedEntryId: StateFlow<String?> = _selectedEntryId.asStateFlow()
+
+    private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 8)
+    val events: SharedFlow<UiEvent> = _events.asSharedFlow()
+
+    private val _geminiTestStatus = MutableStateFlow<String?>(null)
+    val geminiTestStatus: StateFlow<String?> = _geminiTestStatus.asStateFlow()
+
+    private val _backupExportText = MutableStateFlow<String?>(null)
+    val backupExportText: StateFlow<String?> = _backupExportText.asStateFlow()
+
+    val uiState: StateFlow<MainUiState> = combine(
+        container.repository.observeDepartments(),
+        container.repository.observeProjects(),
+        container.repository.observeFolders(),
+        container.repository.observeEntries(),
+        combine(
+            container.repository.observeInbox(),
+            container.settingsStore.settingsFlow,
+            _hasGeminiKey
+        ) { inbox, settings, hasKey -> Triple(inbox, settings, hasKey) }
+    ) { depts, projs, folders, entries, extra ->
+        MainUiState(
+            departments = depts,
+            projects = projs,
+            folders = folders,
+            entries = entries,
+            inboxEntries = extra.first,
+            settings = extra.second,
+            hasGeminiKey = extra.third
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = MainUiState(hasGeminiKey = container.apiKeyCipher.hasApiKey())
+    )
+
+    fun updateCaptureInput(text: String) {
+        _captureInput.value = text
+    }
+
+    fun startVoiceCapture() {
+        val locale = uiState.value.settings.englishLocale
+        container.voiceCaptureManager.startListening(locale) { transcript ->
+            _captureInput.value = transcript
+            analyzeInput(transcript, forceGemini = false)
+        }
+    }
+
+    fun stopVoiceCapture() {
+        container.voiceCaptureManager.stop()
+    }
+
+    fun clearVoiceError() {
+        container.voiceCaptureManager.clearError()
+    }
+
+    fun analyzeInput(text: String = _captureInput.value, forceGemini: Boolean = false) {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) {
+            _events.tryEmit(UiEvent("Speak or type something in English first."))
+            return
+        }
+        viewModelScope.launch {
+            _isAnalyzing.value = true
+            try {
+                val taxonomy = container.repository.getTaxonomySnapshot()
+                val result = container.orchestrator.classify(
+                    rawInput = cleaned,
+                    taxonomy = taxonomy,
+                    forceGemini = forceGemini
+                )
+                _draftItems.value = result.items
+                if (result.errorNote != null) {
+                    _events.tryEmit(UiEvent(result.errorNote))
+                } else if (result.usedGemini && result.items.size > 1) {
+                    _events.tryEmit(UiEvent("Gemini AI split your note into ${result.items.size} items."))
+                }
+            } finally {
+                _isAnalyzing.value = false
+            }
+        }
+    }
+
+    fun updateDraft(index: Int, transform: (ParsedDraftItem) -> ParsedDraftItem) {
+        val list = _draftItems.value.toMutableList()
+        if (index in list.indices) {
+            list[index] = transform(list[index])
+            _draftItems.value = list
+        }
+    }
+
+    fun clearDrafts() {
+        _draftItems.value = emptyList()
+        _captureInput.value = ""
+        container.voiceCaptureManager.clearTexts()
+    }
+
+    fun saveDraftItem(item: ParsedDraftItem, reminderEnabled: Boolean = true) {
+        viewModelScope.launch {
+            val raw = _captureInput.value.ifBlank { item.body }
+            val hasCompleteLocation = item.departmentId != null && item.projectId != null && item.folderId != null
+            val needsReview = !hasCompleteLocation || (item.confidence < uiState.value.settings.confidenceThreshold && item.classifierTier == ClassifierTier.LOCAL)
+
+            val saved = container.repository.saveEntry(
+                rawText = raw,
+                title = item.title,
+                body = item.body,
+                departmentId = item.departmentId,
+                projectId = item.projectId,
+                folderId = item.folderId,
+                preferredFolderKind = item.preferredFolderKind,
+                dateBucket = item.dateBucket,
+                dueAtMillis = item.dueAtMillis,
+                reminderEnabled = reminderEnabled && item.dueAtMillis != null,
+                classifierTier = item.classifierTier,
+                confidence = item.confidence,
+                reason = item.reason,
+                needsReview = needsReview
+            )
+            if (saved.reminderEnabled) {
+                container.reminderScheduler.scheduleForEntry(saved)
+            }
+            if (hasCompleteLocation) {
+                container.repository.recordFeedback(raw, saved.departmentId, saved.projectId, saved.folderId)
+            }
+
+            val remaining = _draftItems.value.filterNot { it === item }
+            _draftItems.value = remaining
+            if (remaining.isEmpty()) {
+                _captureInput.value = ""
+                container.voiceCaptureManager.clearTexts()
+            }
+
+            val destMsg = if (needsReview) "Saved to Inbox for review" else "Saved to ${uiState.value.locationLabel(saved)}"
+            _events.tryEmit(UiEvent(destMsg, undoEntryId = saved.id))
+        }
+    }
+
+    fun saveAllDrafts(reminderEnabled: Boolean = true) {
+        val snapshot = _draftItems.value.toList()
+        if (snapshot.isEmpty()) return
+        snapshot.forEach { saveDraftItem(it, reminderEnabled) }
+    }
+
+    fun openEntry(entryId: String?) {
+        _selectedEntryId.value = entryId
+    }
+
+    fun toggleEntryDone(entry: EntryEntity) {
+        viewModelScope.launch {
+            val next = if (EntryStatus.fromString(entry.status) == EntryStatus.DONE) EntryStatus.OPEN else EntryStatus.DONE
+            container.repository.updateStatus(entry.id, next)
+            val updated = container.repository.getEntryById(entry.id) ?: return@launch
+            if (next == EntryStatus.DONE) {
+                container.reminderScheduler.cancelForEntry(entry.notificationId)
+            } else if (updated.reminderEnabled && updated.dueAtMillis != null) {
+                container.reminderScheduler.scheduleForEntry(updated)
+            }
+        }
+    }
+
+    fun updateEntryLocationAndConfirm(
+        entry: EntryEntity,
+        departmentId: String?,
+        projectId: String?,
+        folderId: String?
+    ) {
+        viewModelScope.launch {
+            val folderKind = uiState.value.folderById(folderId)?.kind ?: entry.preferredFolderKind
+            val updated = entry.copy(
+                departmentId = departmentId,
+                projectId = projectId,
+                folderId = folderId,
+                preferredFolderKind = folderKind,
+                needsReview = false,
+                classifierTier = ClassifierTier.MANUAL.name
+            )
+            container.repository.updateEntry(updated)
+            container.repository.recordFeedback(entry.rawText, departmentId, projectId, folderId)
+            _events.tryEmit(UiEvent("Filed to ${uiState.value.locationLabel(updated)}"))
+        }
+    }
+
+    fun updateEntryDueDate(
+        entry: EntryEntity,
+        bucket: DateBucket,
+        exactDateTime: LocalDateTime? = null,
+        reminderEnabled: Boolean = bucket != DateBucket.NONE
+    ) {
+        viewModelScope.launch {
+            val settings = uiState.value.settings
+            val dueMillis = DateHorizonResolver.resolveDueAtMillis(
+                bucket = bucket,
+                exactDateTime = exactDateTime,
+                defaultReminderHour = settings.defaultReminderHour,
+                weekEndDay = settings.weekEndDay
+            )
+            container.repository.updateDueDate(
+                entryId = entry.id,
+                bucket = bucket,
+                dueAtMillis = dueMillis,
+                reminderEnabled = reminderEnabled && dueMillis != null
+            )
+            val updated = container.repository.getEntryById(entry.id) ?: return@launch
+            if (updated.reminderEnabled && updated.dueAtMillis != null && EntryStatus.fromString(updated.status) == EntryStatus.OPEN) {
+                container.reminderScheduler.scheduleForEntry(updated)
+            } else {
+                container.reminderScheduler.cancelForEntry(entry.notificationId)
+            }
+        }
+    }
+
+    fun saveEntryEdits(updated: EntryEntity, previousLocationChanged: Boolean) {
+        viewModelScope.launch {
+            container.repository.updateEntry(updated)
+            if (updated.reminderEnabled && updated.dueAtMillis != null && EntryStatus.fromString(updated.status) == EntryStatus.OPEN) {
+                container.reminderScheduler.scheduleForEntry(updated)
+            } else {
+                container.reminderScheduler.cancelForEntry(updated.notificationId)
+            }
+            if (previousLocationChanged) {
+                container.repository.recordFeedback(updated.rawText, updated.departmentId, updated.projectId, updated.folderId)
+            }
+            _events.tryEmit(UiEvent("Updated \"${updated.title}\""))
+        }
+    }
+
+    fun deleteEntry(entryId: String) {
+        viewModelScope.launch {
+            val existing = container.repository.getEntryById(entryId)
+            if (existing != null) {
+                container.reminderScheduler.cancelForEntry(existing.notificationId)
+            }
+            container.repository.deleteEntry(entryId)
+            if (_selectedEntryId.value == entryId) _selectedEntryId.value = null
+            _events.tryEmit(UiEvent("Entry deleted"))
+        }
+    }
+
+    fun resortEntryWithGemini(entry: EntryEntity) {
+        viewModelScope.launch {
+            _isAnalyzing.value = true
+            try {
+                val taxonomy = container.repository.getTaxonomySnapshot()
+                val res = container.orchestrator.classify(entry.rawText, taxonomy, forceGemini = true)
+                if (res.errorNote != null && !res.usedGemini) {
+                    _events.tryEmit(UiEvent(res.errorNote))
+                    return@launch
+                }
+                val first = res.items.firstOrNull() ?: return@launch
+                val updated = entry.copy(
+                    title = first.title,
+                    body = first.body,
+                    departmentId = first.departmentId ?: entry.departmentId,
+                    projectId = first.projectId ?: entry.projectId,
+                    folderId = first.folderId ?: entry.folderId,
+                    preferredFolderKind = first.preferredFolderKind.name,
+                    dateBucket = if (first.dateBucket != DateBucket.NONE) first.dateBucket.name else entry.dateBucket,
+                    dueAtMillis = first.dueAtMillis ?: entry.dueAtMillis,
+                    reminderEnabled = (first.dueAtMillis ?: entry.dueAtMillis) != null,
+                    classifierTier = first.classifierTier.name,
+                    confidence = first.confidence,
+                    reason = first.reason,
+                    needsReview = first.departmentId == null || first.projectId == null || first.folderId == null
+                )
+                container.repository.updateEntry(updated)
+                if (updated.reminderEnabled) container.reminderScheduler.scheduleForEntry(updated)
+
+                // If Gemini split a long note into extra items, save the rest too!
+                if (res.items.size > 1) {
+                    res.items.drop(1).forEach { extra ->
+                        val created = container.repository.saveEntry(
+                            rawText = entry.rawText,
+                            title = extra.title,
+                            body = extra.body,
+                            departmentId = extra.departmentId,
+                            projectId = extra.projectId,
+                            folderId = extra.folderId,
+                            preferredFolderKind = extra.preferredFolderKind,
+                            dateBucket = extra.dateBucket,
+                            dueAtMillis = extra.dueAtMillis,
+                            reminderEnabled = extra.dueAtMillis != null,
+                            classifierTier = ClassifierTier.GEMINI,
+                            confidence = extra.confidence,
+                            reason = extra.reason,
+                            needsReview = extra.departmentId == null || extra.projectId == null
+                        )
+                        if (created.reminderEnabled) container.reminderScheduler.scheduleForEntry(created)
+                    }
+                    _events.tryEmit(UiEvent("Gemini AI split into ${res.items.size} entries."))
+                } else {
+                    _events.tryEmit(UiEvent("Re-sorted with Gemini AI"))
+                }
+            } finally {
+                _isAnalyzing.value = false
+            }
+        }
+    }
+
+    // Taxonomy CRUD
+    fun addDepartment(name: String, keywords: String, colorHex: String = "#4F46E5") {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            container.repository.addDepartment(name, keywords, colorHex)
+            _events.tryEmit(UiEvent("Added department \"$name\""))
+        }
+    }
+
+    fun updateDepartment(dept: DepartmentEntity) {
+        viewModelScope.launch {
+            container.repository.updateDepartment(dept)
+            _events.tryEmit(UiEvent("Updated department \"${dept.name}\""))
+        }
+    }
+
+    fun deleteDepartment(dept: DepartmentEntity) {
+        viewModelScope.launch {
+            container.repository.deleteDepartment(dept)
+            _events.tryEmit(UiEvent("Removed department \"${dept.name}\""))
+        }
+    }
+
+    fun addProject(departmentId: String, name: String, keywords: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            container.repository.addProjectWithDefaultFolders(departmentId, name, keywords)
+            _events.tryEmit(UiEvent("Added \"$name\" with Ideas, Actions, To-Dos & Later folders"))
+        }
+    }
+
+    fun updateProject(project: ProjectEntity) {
+        viewModelScope.launch {
+            container.repository.updateProject(project)
+            _events.tryEmit(UiEvent("Updated project \"${project.name}\""))
+        }
+    }
+
+    fun deleteProject(project: ProjectEntity) {
+        viewModelScope.launch {
+            container.repository.deleteProject(project)
+            _events.tryEmit(UiEvent("Removed project \"${project.name}\""))
+        }
+    }
+
+    fun addFolder(projectId: String, name: String, keywords: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            container.repository.addFolder(projectId, name, FolderKind.CUSTOM, keywords)
+            _events.tryEmit(UiEvent("Added folder \"$name\""))
+        }
+    }
+
+    fun updateFolder(folder: FolderEntity) {
+        viewModelScope.launch {
+            container.repository.updateFolder(folder)
+            _events.tryEmit(UiEvent("Updated folder \"${folder.name}\""))
+        }
+    }
+
+    fun deleteFolder(folder: FolderEntity) {
+        viewModelScope.launch {
+            container.repository.deleteFolder(folder)
+            _events.tryEmit(UiEvent("Removed folder \"${folder.name}\""))
+        }
+    }
+
+    // Settings
+    fun setEnglishLocale(locale: EnglishLocale) {
+        viewModelScope.launch { container.settingsStore.setEnglishLocale(locale) }
+    }
+
+    fun setOfflineOnly(offlineOnly: Boolean) {
+        viewModelScope.launch { container.settingsStore.setOfflineOnly(offlineOnly) }
+    }
+
+    fun setGeminiModel(model: GeminiModel) {
+        viewModelScope.launch { container.settingsStore.setGeminiModel(model) }
+    }
+
+    fun setConfidenceThreshold(value: Float) {
+        viewModelScope.launch { container.settingsStore.setConfidenceThreshold(value) }
+    }
+
+    fun setDefaultReminderHour(hour: Int) {
+        viewModelScope.launch { container.settingsStore.setDefaultReminderHour(hour) }
+    }
+
+    fun setWeekEndDay(day: WeekEndDay) {
+        viewModelScope.launch { container.settingsStore.setWeekEndDay(day) }
+    }
+
+    fun setLaterDefaultBucket(bucket: DateBucket) {
+        viewModelScope.launch { container.settingsStore.setLaterDefaultBucket(bucket) }
+    }
+
+    fun setDailyDigestEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsStore.setDailyDigestEnabled(enabled)
+            DailyDigestWorker.schedule(appContext, enabled, uiState.value.settings.dailyDigestHour)
+        }
+    }
+
+    fun setDailyDigestHour(hour: Int) {
+        viewModelScope.launch {
+            container.settingsStore.setDailyDigestHour(hour)
+            if (uiState.value.settings.dailyDigestEnabled) {
+                DailyDigestWorker.schedule(appContext, true, hour)
+            }
+        }
+    }
+
+    fun saveGeminiApiKey(rawKey: String) {
+        container.apiKeyCipher.saveApiKey(rawKey)
+        val hasKey = container.apiKeyCipher.hasApiKey()
+        _hasGeminiKey.value = hasKey
+        _geminiTestStatus.value = null
+        _events.tryEmit(UiEvent(if (hasKey) "API key saved encrypted on device" else "API key cleared"))
+    }
+
+    fun clearGeminiApiKey() {
+        container.apiKeyCipher.clearApiKey()
+        _hasGeminiKey.value = false
+        _geminiTestStatus.value = null
+        _events.tryEmit(UiEvent("Gemini API key removed"))
+    }
+
+    fun testGeminiConnection() {
+        val key = container.apiKeyCipher.getApiKey()
+        if (key.isNullOrBlank()) {
+            _geminiTestStatus.value = "Save an API key first."
+            return
+        }
+        viewModelScope.launch {
+            _geminiTestStatus.value = "Testing connection…"
+            val res = container.geminiClassifier.testConnection(key, uiState.value.settings.geminiModel)
+            _geminiTestStatus.value = res.fold(
+                onSuccess = { it },
+                onFailure = { "Failed: ${it.message?.take(120)}" }
+            )
+        }
+    }
+
+    fun sendTestNotification() {
+        NotificationHelper.showTestNotification(appContext)
+        _events.tryEmit(UiEvent("Test notification sent"))
+    }
+
+    fun exportBackup() {
+        viewModelScope.launch {
+            _backupExportText.value = container.backupManager.exportJson()
+        }
+    }
+
+    fun clearBackupExport() {
+        _backupExportText.value = null
+    }
+
+    fun importBackup(rawJson: String, replace: Boolean) {
+        viewModelScope.launch {
+            val result = container.backupManager.importJson(rawJson, replace)
+            result.fold(
+                onSuccess = { count ->
+                    val active = container.repository.getEntriesWithActiveReminders()
+                    container.reminderScheduler.rescheduleAll(active)
+                    _events.tryEmit(UiEvent("Imported backup ($count entries)"))
+                },
+                onFailure = { err ->
+                    _events.tryEmit(UiEvent("Import failed: ${err.message?.take(80)}"))
+                }
+            )
+        }
+    }
+
+    class Factory(
+        private val context: Context,
+        private val container: AppContainer
+    ) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return MainViewModel(context.applicationContext, container) as T
+        }
+    }
+}
