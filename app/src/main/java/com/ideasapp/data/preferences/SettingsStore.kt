@@ -20,7 +20,7 @@ private val Context.dataStore by preferencesDataStore(name = "ideasapp_settings"
 
 data class AppSettings(
     val englishLocale: EnglishLocale = EnglishLocale.EN_IN,
-    val offlineOnly: Boolean = true,
+    val offlineOnly: Boolean = false,
     val geminiModel: GeminiModel = GeminiModel.FLASH_LITE,
     val confidenceThreshold: Float = 0.72f,
     val defaultReminderHour: Int = 9,
@@ -55,7 +55,7 @@ class SettingsStore(private val context: Context) {
 
         AppSettings(
             englishLocale = EnglishLocale.fromString(prefs[Keys.ENGLISH_LOCALE]),
-            offlineOnly = prefs[Keys.OFFLINE_ONLY] ?: true,
+            offlineOnly = prefs[Keys.OFFLINE_ONLY] ?: false,
             geminiModel = GeminiModel.fromId(prefs[Keys.GEMINI_MODEL]),
             confidenceThreshold = prefs[Keys.CONFIDENCE_THRESHOLD] ?: 0.72f,
             defaultReminderHour = (prefs[Keys.DEFAULT_REMINDER_HOUR] ?: 9).coerceIn(0, 23),

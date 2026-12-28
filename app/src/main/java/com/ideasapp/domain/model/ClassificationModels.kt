@@ -23,6 +23,7 @@ data class SuggestedDestination(
 data class ParsedDraftItem(
     val title: String,
     val body: String,
+    val transcript: String = "",
     val departmentId: String? = null,
     val projectId: String? = null,
     val folderId: String? = null,

@@ -83,4 +83,32 @@ class GeminiResponseParserTest {
         assertEquals(DateBucket.TOMORROW, second.dateBucket)
         assertNull(second.suggestedDepartmentName)
     }
+
+    @Test
+    fun extractModelTextSkipsThoughtPartAndPreservesFinalJson() {
+        val responseBody = """
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "parts": [
+                      { "thought": true, "text": "Let me analyze the spoken commands..." },
+                      { "text": "{\"fullTranscript\":\"Create production department\",\"items\":[{\"title\":\"Open PDF\",\"folderKind\":\"ACTIONS\",\"suggestedDepartment\":\"Production\",\"suggestedProject\":\"Product Update\"}]}" }
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val extracted = GeminiResponseParser.extractModelText(responseBody)
+        assertNotNull(extracted)
+        val parsed = GeminiResponseParser.parseItemsJson(extracted!!, "fallback", taxonomy, now)
+        assertEquals(1, parsed.size)
+        assertEquals("Open PDF", parsed[0].title)
+        assertEquals("Production", parsed[0].suggestedDepartmentName)
+        assertEquals("Product Update", parsed[0].suggestedProjectName)
+        assertEquals(FolderKind.ACTIONS, parsed[0].preferredFolderKind)
+        assertEquals("Create production department", parsed[0].transcript)
+    }
 }

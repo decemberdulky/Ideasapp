@@ -48,6 +48,7 @@ import com.ideasapp.ui.screens.BrowseScreen
 import com.ideasapp.ui.screens.CaptureScreen
 import com.ideasapp.ui.screens.EntryDetailSheet
 import com.ideasapp.ui.screens.InboxScreen
+import com.ideasapp.ui.screens.ReviewWizardSheet
 import com.ideasapp.ui.screens.ScheduleScreen
 import com.ideasapp.ui.screens.SettingsScreen
 import com.ideasapp.ui.theme.IdeasappTheme
@@ -79,8 +80,9 @@ class MainActivity : ComponentActivity() {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
                 val captureInput by viewModel.captureInput.collectAsStateWithLifecycle()
-                val draftItems by viewModel.draftItems.collectAsStateWithLifecycle()
-                val isAnalyzing by viewModel.isAnalyzing.collectAsStateWithLifecycle()
+                val isProcessing by viewModel.isProcessing.collectAsStateWithLifecycle()
+                val processingMessage by viewModel.processingMessage.collectAsStateWithLifecycle()
+                val reviewState by viewModel.reviewState.collectAsStateWithLifecycle()
                 val selectedEntryId by viewModel.selectedEntryId.collectAsStateWithLifecycle()
                 val geminiTestStatus by viewModel.geminiTestStatus.collectAsStateWithLifecycle()
                 val backupExportText by viewModel.backupExportText.collectAsStateWithLifecycle()
@@ -99,7 +101,7 @@ class MainActivity : ComponentActivity() {
 
                 val notifPermLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestPermission()
-                ) { /* User decides; app works gracefully either way */ }
+                ) { }
 
                 LaunchedEffect(Unit) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -155,26 +157,21 @@ class MainActivity : ComponentActivity() {
                                 uiState = uiState,
                                 voiceState = voiceState,
                                 inputText = captureInput,
-                                draftItems = draftItems,
-                                isAnalyzing = isAnalyzing,
+                                isProcessing = isProcessing,
+                                processingMessage = processingMessage,
                                 onInputChange = viewModel::updateCaptureInput,
-                                onMicClick = {
-                                    if (voiceState.isListening) {
-                                        viewModel.stopVoiceCapture()
-                                    } else {
-                                        val hasAudio = ContextCompat.checkSelfPermission(
-                                            context, Manifest.permission.RECORD_AUDIO
-                                        ) == PackageManager.PERMISSION_GRANTED
-                                        if (hasAudio) viewModel.startVoiceCapture()
-                                        else audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                    }
+                                onStartRecording = {
+                                    val hasAudio = ContextCompat.checkSelfPermission(
+                                        context, Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (hasAudio) viewModel.startVoiceCapture()
+                                    else audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                 },
-                                onAnalyzeLocal = { viewModel.analyzeInput(forceGemini = false) },
-                                onAnalyzeGemini = { viewModel.analyzeInput(forceGemini = true) },
-                                onUpdateDraft = viewModel::updateDraft,
-                                onSaveDraft = viewModel::saveDraftItem,
-                                onSaveAllDrafts = viewModel::saveAllDrafts,
-                                onClearDrafts = viewModel::clearDrafts,
+                                onFinishRecording = viewModel::finishVoiceCaptureAndProcess,
+                                onCancelRecording = viewModel::cancelVoiceCapture,
+                                onProcessText = { viewModel.processTextAndAutoFile() },
+                                onSaveApiKeyInline = viewModel::saveGeminiApiKey,
+                                onOpenSettings = { activeTab = AppTab.SETTINGS },
                                 onEntryClick = { viewModel.openEntry(it.id) },
                                 onToggleEntryDone = viewModel::toggleEntryDone,
                                 onQuickDateChange = { quickDateEntry = it }
@@ -205,9 +202,11 @@ class MainActivity : ComponentActivity() {
 
                             AppTab.INBOX -> InboxScreen(
                                 uiState = uiState,
-                                isAnalyzing = isAnalyzing,
+                                isAnalyzing = isProcessing,
                                 onEntryClick = { viewModel.openEntry(it.id) },
-                                onConfirmLocation = viewModel::updateEntryLocationAndConfirm,
+                                onConfirmLocation = { entry, d, p, f ->
+                                    viewModel.updateEntryLocationAndConfirm(entry, d, p, f, keepInReview = false)
+                                },
                                 onDateClick = { quickDateEntry = it },
                                 onDelete = viewModel::deleteEntry,
                                 onResortWithGemini = viewModel::resortEntryWithGemini
@@ -237,13 +236,35 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                // Step-by-step Visual Review Wizard (pops up right after auto-filing!)
+                if (reviewState.isActive) {
+                    val reviewEntry = uiState.entries.firstOrNull { it.id == reviewState.currentEntryId }
+                    if (reviewEntry != null) {
+                        ReviewWizardSheet(
+                            reviewState = reviewState,
+                            entry = reviewEntry,
+                            uiState = uiState,
+                            onConfirmAndNext = viewModel::confirmCurrentReviewItem,
+                            onPrevious = viewModel::reviewPrevious,
+                            onChangeLocation = { entry, d, p, f ->
+                                viewModel.updateEntryLocationAndConfirm(entry, d, p, f, keepInReview = true)
+                            },
+                            onChangeDueDate = { entry, bucket, dt ->
+                                viewModel.updateEntryDueDate(entry, bucket, dt, reminderEnabled = bucket != DateBucket.NONE)
+                            },
+                            onDelete = viewModel::deleteEntryFromReview,
+                            onDismiss = viewModel::dismissReview
+                        )
+                    }
+                }
+
                 // Entry editor sheet
                 val activeEntry = uiState.entries.firstOrNull { it.id == selectedEntryId }
                 if (activeEntry != null) {
                     EntryDetailSheet(
                         entry = activeEntry,
                         uiState = uiState,
-                        isAnalyzing = isAnalyzing,
+                        isAnalyzing = isProcessing,
                         onSave = viewModel::saveEntryEdits,
                         onDelete = viewModel::deleteEntry,
                         onResortWithGemini = viewModel::resortEntryWithGemini,

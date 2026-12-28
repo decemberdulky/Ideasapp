@@ -132,7 +132,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Offline-Only Mode", fontWeight = FontWeight.Medium)
                         Text(
-                            if (settings.offlineOnly) "ON — never calls Gemini API" else "OFF — uses Gemini only when local score is low",
+                            if (settings.offlineOnly) "ON — never calls Gemini API" else "OFF (default) — direct Gemini AI audio & auto-sorting",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

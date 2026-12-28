@@ -24,6 +24,125 @@ import java.time.LocalDateTime
  */
 class LocalRuleClassifier {
 
+    /**
+     * Parses full spoken/typed commands including explicit creation requests such as:
+     *  - "Create a new department production, project product update, and add two actions: open PDF and read PDF"
+     *  - "Create a department called production and add to tasks update the new exam 100 questions"
+     * Falls back cleanly to single-item classify() for normal thoughts.
+     */
+    fun classifyCommand(
+        rawInput: String,
+        taxonomy: TaxonomySnapshot,
+        now: LocalDateTime = LocalDateTime.now(),
+        defaultReminderHour: Int = 9,
+        weekEndDay: WeekEndDay = WeekEndDay.SUNDAY,
+        laterDefaultBucket: DateBucket = DateBucket.NONE
+    ): List<ParsedDraftItem> {
+        val text = rawInput.trim()
+        if (text.isEmpty()) return emptyList()
+
+        val deptMatch = Regex(
+            "(?:create|add|make|new)\\s+(?:a\\s+)?(?:new\\s+)?department\\s+(?:called\\s+|named\\s+)?([a-zA-Z0-9][a-zA-Z0-9 &_-]{0,40}?)(?=\\s*(?:,|\\.|\\band\\b|\\bproject\\b|\\badd\\b|\\bwith\\b|$))",
+            RegexOption.IGNORE_CASE
+        ).find(text)
+
+        val projMatch = Regex(
+            "(?:create\\s+(?:a\\s+)?(?:new\\s+)?)?project\\s+(?:called\\s+|named\\s+)?([a-zA-Z0-9][a-zA-Z0-9 &_-]{0,40}?)(?=\\s*(?:,|\\.|\\band\\b|\\badd\\b|\\bwith\\b|:|$))",
+            RegexOption.IGNORE_CASE
+        ).find(text)
+
+        val addMatch = Regex(
+            "(?:and\\s+)?add\\s+(?:to\\s+)?(?:(?:one|two|three|four|five|\\d+)\\s+)?(ideas?|actions?|to[-\\s]?dos?|tasks?|later)(?:\\s*[:\\-,]\\s*|\\s+)(.+)$",
+            RegexOption.IGNORE_CASE
+        ).find(text)
+
+        if (deptMatch != null || projMatch != null) {
+            val rawDeptName = deptMatch?.groupValues?.get(1)?.trim()
+                ?.replace(Regex("\\s+"), " ")
+            val rawProjName = projMatch?.groupValues?.get(1)?.trim()
+                ?.replace(Regex("\\s+"), " ")
+
+            val matchedDept = rawDeptName?.let { name ->
+                taxonomy.departments.firstOrNull { it.name.equals(name, ignoreCase = true) }
+            }
+            val deptTitle = rawDeptName?.toTitleCase()
+
+            val matchedProj = rawProjName?.let { pName ->
+                taxonomy.projects.firstOrNull {
+                    !it.archived && it.name.equals(pName, ignoreCase = true) &&
+                        (matchedDept == null || it.departmentId == matchedDept.id)
+                }
+            }
+            val projTitle = rawProjName?.toTitleCase() ?: "General"
+
+            val kindToken = addMatch?.groupValues?.get(1)?.lowercase()
+            val folderKind = when {
+                kindToken == null -> FolderKind.IDEAS
+                kindToken.startsWith("action") -> FolderKind.ACTIONS
+                kindToken.startsWith("task") || kindToken.startsWith("to") -> FolderKind.TODOS
+                kindToken.startsWith("later") -> FolderKind.LATER
+                else -> FolderKind.IDEAS
+            }
+
+            val itemsTail = addMatch?.groupValues?.get(2)?.trim().orEmpty()
+            if (itemsTail.isNotEmpty()) {
+                val hasCountOrColon = (addMatch?.value?.contains(":") == true) ||
+                    Regex("\\b(two|three|four|five|\\d+)\\s+(ideas?|actions?|to[-\\s]?dos?|tasks?)", RegexOption.IGNORE_CASE).containsMatchIn(text)
+
+                val splitItems = if (hasCountOrColon) {
+                    itemsTail
+                        .split(Regex("\\s*(?:,|;|\\band\\b|&)\\s*", RegexOption.IGNORE_CASE))
+                        .map { it.trim().trimEnd('.') }
+                        .filter { it.isNotEmpty() }
+                } else {
+                    listOf(itemsTail.trimEnd('.'))
+                }
+
+                if (splitItems.isNotEmpty()) {
+                    val matchedFolder = matchedProj?.let { proj ->
+                        taxonomy.folders.firstOrNull {
+                            it.projectId == proj.id && FolderKind.fromString(it.kind) == folderKind
+                        }
+                    }
+                    return splitItems.map { itemText ->
+                        val parsedDate = NaturalDateParser.parse(itemText, now, defaultReminderHour, weekEndDay)
+                        val title = itemText.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+                        val finalBucket = if (parsedDate.bucket == DateBucket.NONE && folderKind == FolderKind.LATER && laterDefaultBucket != DateBucket.NONE) {
+                            laterDefaultBucket
+                        } else parsedDate.bucket
+                        val finalDue = if (finalBucket != parsedDate.bucket) {
+                            DateHorizonResolver.resolveDueAtMillis(finalBucket, null, now, defaultReminderHour, weekEndDay)
+                        } else parsedDate.dueAtMillis
+
+                        ParsedDraftItem(
+                            title = title,
+                            body = title,
+                            transcript = itemText,
+                            departmentId = matchedDept?.id,
+                            projectId = matchedProj?.id,
+                            folderId = matchedFolder?.id,
+                            preferredFolderKind = folderKind,
+                            suggestedDepartmentName = if (matchedDept == null) deptTitle else null,
+                            suggestedProjectName = if (matchedProj == null) projTitle else null,
+                            dateBucket = finalBucket,
+                            dueAtMillis = finalDue,
+                            confidence = 0.94f,
+                            classifierTier = ClassifierTier.LOCAL,
+                            reason = "Organized into ${matchedDept?.name ?: deptTitle ?: "Dept"} › ${matchedProj?.name ?: projTitle} › ${folderKind.displayName}"
+                        )
+                    }
+                }
+            }
+        }
+
+        return listOf(classify(rawInput, taxonomy, now, defaultReminderHour, weekEndDay, laterDefaultBucket))
+    }
+
+    private fun String.toTitleCase(): String =
+        split(" ").filter { it.isNotBlank() }.joinToString(" ") { word ->
+            word.lowercase().replaceFirstChar { it.titlecase() }
+        }
+
     fun classify(
         rawInput: String,
         taxonomy: TaxonomySnapshot,

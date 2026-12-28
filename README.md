@@ -5,7 +5,7 @@ Voice-first, English-only personal Android app for capturing ideas, actions, to-
 Works **100% offline with zero API key required**. An optional **Gemini API** (BYO key, encrypted locally with Android Keystore) can be enabled in Settings when you want AI fallback sorting or multi-thought splitting.
 
 ## Download Android APK (For Mobile)
-Open the **[`apk/`](apk/)** folder and tap **[`Ideasapp-v1.0.0.apk`](apk/Ideasapp-v1.0.0.apk)** (**1.8 MB**) → **Download** → tap the downloaded file on your phone to install.
+Open the **[`apk/`](apk/)** folder and tap **[`Ideasapp-v1.1.0.apk`](apk/Ideasapp-v1.1.0.apk)** (**1.8 MB**) → **Download** → tap the downloaded file on your phone to install or update.
 
 ## Key Features
 - **Hierarchy:** `Department → Project → Folder`

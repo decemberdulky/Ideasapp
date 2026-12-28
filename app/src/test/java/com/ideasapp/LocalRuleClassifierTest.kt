@@ -139,4 +139,33 @@ class LocalRuleClassifierTest {
         assertEquals(DateBucket.AFTER_NEXT_QUARTER, result.dateBucket)
         assertNotNull(result.dueAtMillis)
     }
+
+    @Test
+    fun parsesCreateDepartmentProjectAndTwoActionsCommand() {
+        val items = classifier.classifyCommand(
+            "Create a new department production, project product update, and add two actions: open PDF and read PDF",
+            sampleTaxonomy(),
+            now
+        )
+        assertEquals(2, items.size)
+        assertEquals("Production", items[0].suggestedDepartmentName)
+        assertEquals("Product Update", items[0].suggestedProjectName)
+        assertEquals(FolderKind.ACTIONS, items[0].preferredFolderKind)
+        assertEquals("Open PDF", items[0].title)
+        assertEquals("Read PDF", items[1].title)
+    }
+
+    @Test
+    fun parsesCreateDepartmentAndAddToTasksCommand() {
+        val items = classifier.classifyCommand(
+            "create a department called production and add to tasks update the new exam 100 questions",
+            sampleTaxonomy(),
+            now
+        )
+        assertEquals(1, items.size)
+        assertEquals("Production", items[0].suggestedDepartmentName)
+        assertEquals("General", items[0].suggestedProjectName)
+        assertEquals(FolderKind.TODOS, items[0].preferredFolderKind)
+        assertEquals("Update the new exam 100 questions", items[0].title)
+    }
 }

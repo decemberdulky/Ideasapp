@@ -1,143 +1,170 @@
 package com.ideasapp.speech
 
 import android.content.Context
-import android.content.Intent
-import android.os.Bundle
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
-import com.ideasapp.domain.model.EnglishLocale
+import android.media.MediaRecorder
+import android.os.Build
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.io.File
 
 data class VoiceState(
     val isListening: Boolean = false,
-    val isAvailable: Boolean = true,
-    val partialText: String = "",
-    val finalText: String = "",
-    val rmsDb: Float = 0f,
+    val elapsedMillis: Long = 0L,
+    val maxDurationMillis: Long = VoiceCaptureManager.MAX_DURATION_MS,
+    val amplitude: Float = 0f, // 0f..1f normalized
     val errorMessage: String? = null
-)
+) {
+    val elapsedSeconds: Int get() = (elapsedMillis / 1000L).toInt().coerceAtMost((maxDurationMillis / 1000L).toInt())
+    val maxSeconds: Int get() = (maxDurationMillis / 1000L).toInt()
+    val progress: Float get() = (elapsedMillis.toFloat() / maxDurationMillis.toFloat()).coerceIn(0f, 1f)
+}
 
 /**
- * Wraps Android's built-in SpeechRecognizer strictly configured for English-only input
- * (default en-IN, switchable to en-US / en-GB). Prefers offline recognition when available.
+ * Continuous AAC/M4A voice note recorder (up to 60 seconds) designed for direct upload to Gemini API.
+ * Unlike Android SpeechRecognizer, it NEVER cuts off during natural thinking pauses.
+ *
+ * Output file size for 60 seconds at 48 kbps mono 16 kHz is ~360 KB — fast and crisp even on mobile data.
  */
 class VoiceCaptureManager(private val context: Context) {
 
-    private var recognizer: SpeechRecognizer? = null
-    private val _state = MutableStateFlow(
-        VoiceState(isAvailable = SpeechRecognizer.isRecognitionAvailable(context))
-    )
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var recorder: MediaRecorder? = null
+    private var currentFile: File? = null
+    private var timerJob: Job? = null
+    private var startTimeMs: Long = 0L
+    private var activeCallback: ((File) -> Unit)? = null
+
+    private val _state = MutableStateFlow(VoiceState())
     val state: StateFlow<VoiceState> = _state.asStateFlow()
 
-    fun startListening(
-        locale: EnglishLocale,
-        onFinalTranscript: (String) -> Unit
-    ) {
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+    fun startRecording(onRecordingComplete: (File) -> Unit) {
+        cancelRecording()
+
+        val outputFile = File(context.cacheDir, "ideasapp_note_${System.currentTimeMillis()}.m4a")
+        currentFile = outputFile
+        activeCallback = onRecordingComplete
+
+        val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            MediaRecorder(context.applicationContext)
+        } else {
+            @Suppress("DEPRECATION")
+            MediaRecorder()
+        }
+
+        try {
+            mr.apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioEncodingBitRate(48_000)
+                setAudioSamplingRate(16_000)
+                setAudioChannels(1)
+                setMaxDuration(MAX_DURATION_MS.toInt())
+                setOutputFile(outputFile.absolutePath)
+                setOnInfoListener { _, what, _ ->
+                    if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) {
+                        finishAndProcess()
+                    }
+                }
+                prepare()
+                start()
+            }
+            recorder = mr
+            startTimeMs = System.currentTimeMillis()
+            _state.value = VoiceState(isListening = true, elapsedMillis = 0L, amplitude = 0f)
+            startTimerLoop()
+        } catch (e: Exception) {
+            runCatching { mr.release() }
+            recorder = null
+            runCatching { outputFile.delete() }
+            currentFile = null
+            activeCallback = null
             _state.value = VoiceState(
-                isAvailable = false,
-                errorMessage = "Speech recognition service is not available on this device. Please type your note below."
+                isListening = false,
+                errorMessage = "Could not start microphone: ${e.message?.take(80) ?: "unknown error"}"
+            )
+        }
+    }
+
+    fun finishAndProcess() {
+        val mr = recorder ?: return
+        val file = currentFile
+        val callback = activeCallback
+        timerJob?.cancel()
+        timerJob = null
+        recorder = null
+        currentFile = null
+        activeCallback = null
+
+        val durationMs = System.currentTimeMillis() - startTimeMs
+        val stoppedOk = runCatching {
+            mr.stop()
+        }.isSuccess
+        runCatching { mr.release() }
+
+        _state.value = VoiceState(isListening = false, elapsedMillis = 0L, amplitude = 0f)
+
+        if (!stoppedOk || file == null || !file.exists() || file.length() < 1_024L || durationMs < 600L) {
+            runCatching { file?.delete() }
+            _state.value = VoiceState(
+                isListening = false,
+                errorMessage = "Recording was too short. Hold your thought and speak for at least 1 second."
             )
             return
         }
 
-        stop()
-
-        val sr = SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
-        recognizer = sr
-        sr.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {
-                _state.value = VoiceState(isListening = true, isAvailable = true)
-            }
-
-            override fun onBeginningOfSpeech() = Unit
-
-            override fun onRmsChanged(rmsdB: Float) {
-                _state.value = _state.value.copy(rmsDb = rmsdB.coerceIn(0f, 12f))
-            }
-
-            override fun onBufferReceived(buffer: ByteArray?) = Unit
-
-            override fun onEndOfSpeech() {
-                _state.value = _state.value.copy(isListening = false, rmsDb = 0f)
-            }
-
-            override fun onError(error: Int) {
-                val msg = when (error) {
-                    SpeechRecognizer.ERROR_AUDIO -> "Audio recording error. Check microphone access."
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is required."
-                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
-                        "Network timeout. Install the offline English speech pack in Android settings or type below."
-                    SpeechRecognizer.ERROR_NO_MATCH -> "Couldn't catch that clearly. Tap the mic to try again."
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech heard. Tap the mic and speak in English."
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognizer is busy. Try again in a moment."
-                    else -> "Voice input stopped (code $error). Try again or type below."
-                }
-                _state.value = _state.value.copy(
-                    isListening = false,
-                    rmsDb = 0f,
-                    errorMessage = msg
-                )
-            }
-
-            override fun onResults(results: Bundle?) {
-                val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                val best = matches?.firstOrNull()?.trim().orEmpty()
-                _state.value = _state.value.copy(
-                    isListening = false,
-                    rmsDb = 0f,
-                    finalText = best,
-                    partialText = best,
-                    errorMessage = if (best.isEmpty()) "No speech detected." else null
-                )
-                if (best.isNotEmpty()) {
-                    onFinalTranscript(best)
-                }
-            }
-
-            override fun onPartialResults(partialResults: Bundle?) {
-                val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                val best = matches?.firstOrNull()?.trim().orEmpty()
-                if (best.isNotEmpty()) {
-                    _state.value = _state.value.copy(partialText = best)
-                }
-            }
-
-            override fun onEvent(eventType: Int, params: Bundle?) = Unit
-        })
-
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale.bcp47)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, locale.bcp47)
-            putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, locale.bcp47)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your idea, action, or to-do in English")
-        }
-
-        sr.startListening(intent)
+        callback?.invoke(file)
     }
 
-    fun stop() {
-        runCatching {
-            recognizer?.stopListening()
-            recognizer?.cancel()
-            recognizer?.destroy()
+    fun cancelRecording() {
+        timerJob?.cancel()
+        timerJob = null
+        val mr = recorder
+        recorder = null
+        if (mr != null) {
+            runCatching { mr.stop() }
+            runCatching { mr.release() }
         }
-        recognizer = null
-        _state.value = _state.value.copy(isListening = false, rmsDb = 0f)
+        val file = currentFile
+        currentFile = null
+        activeCallback = null
+        runCatching { file?.delete() }
+        _state.value = VoiceState(isListening = false, elapsedMillis = 0L, amplitude = 0f)
     }
 
     fun clearError() {
         _state.value = _state.value.copy(errorMessage = null)
     }
 
-    fun clearTexts() {
-        _state.value = _state.value.copy(partialText = "", finalText = "", errorMessage = null)
+    private fun startTimerLoop() {
+        timerJob?.cancel()
+        timerJob = scope.launch {
+            while (recorder != null) {
+                val elapsed = (System.currentTimeMillis() - startTimeMs).coerceAtMost(MAX_DURATION_MS)
+                val maxAmp = runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
+                val normalized = (maxAmp / 16_000f).coerceIn(0f, 1f)
+                _state.value = _state.value.copy(
+                    isListening = true,
+                    elapsedMillis = elapsed,
+                    amplitude = normalized
+                )
+                if (elapsed >= MAX_DURATION_MS) {
+                    finishAndProcess()
+                    break
+                }
+                delay(100L)
+            }
+        }
+    }
+
+    companion object {
+        const val MAX_DURATION_MS = 60_000L // 1 full minute continuous recording
     }
 }

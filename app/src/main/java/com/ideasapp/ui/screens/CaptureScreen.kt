@@ -19,17 +19,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -38,7 +38,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -52,51 +51,46 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.ideasapp.data.local.EntryEntity
-import com.ideasapp.domain.model.ClassifierTier
-import com.ideasapp.domain.model.DateBucket
-import com.ideasapp.domain.model.DateHorizonResolver
-import com.ideasapp.domain.model.ParsedDraftItem
 import com.ideasapp.speech.VoiceState
-import com.ideasapp.ui.components.DateHorizonBadge
-import com.ideasapp.ui.components.DateHorizonPickerSheet
 import com.ideasapp.ui.components.EntryCard
-import com.ideasapp.ui.components.FolderBadge
-import com.ideasapp.ui.components.LocationPickerSheet
 import com.ideasapp.ui.viewmodel.MainUiState
-import kotlin.math.roundToInt
 
 @Composable
 fun CaptureScreen(
     uiState: MainUiState,
     voiceState: VoiceState,
     inputText: String,
-    draftItems: List<ParsedDraftItem>,
-    isAnalyzing: Boolean,
+    isProcessing: Boolean,
+    processingMessage: String,
     onInputChange: (String) -> Unit,
-    onMicClick: () -> Unit,
-    onAnalyzeLocal: () -> Unit,
-    onAnalyzeGemini: () -> Unit,
-    onUpdateDraft: (Int, (ParsedDraftItem) -> ParsedDraftItem) -> Unit,
-    onSaveDraft: (ParsedDraftItem, Boolean) -> Unit,
-    onSaveAllDrafts: (Boolean) -> Unit,
-    onClearDrafts: () -> Unit,
+    onStartRecording: () -> Unit,
+    onFinishRecording: () -> Unit,
+    onCancelRecording: () -> Unit,
+    onProcessText: () -> Unit,
+    onSaveApiKeyInline: (String) -> Unit,
+    onOpenSettings: () -> Unit,
     onEntryClick: (EntryEntity) -> Unit,
     onToggleEntryDone: (EntryEntity) -> Unit,
     onQuickDateChange: (EntryEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var editingLocationIndex by remember { mutableStateOf<Int?>(null) }
-    var editingDateIndex by remember { mutableStateOf<Int?>(null) }
-    var reminderEnabled by remember { mutableStateOf(true) }
+    var apiKeyDraft by remember { mutableStateOf("") }
+    var showKey by remember { mutableStateOf(false) }
 
     val pulseScale by animateFloatAsState(
-        targetValue = if (voiceState.isListening) 1.08f + (voiceState.rmsDb * 0.02f) else 1f,
+        targetValue = if (voiceState.isListening) 1.06f + (voiceState.amplitude * 0.25f) else 1f,
         label = "mic_pulse"
     )
     val micBgColor by animateColorAsState(
-        targetValue = if (voiceState.isListening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+        targetValue = when {
+            voiceState.isListening -> MaterialTheme.colorScheme.error
+            uiState.hasGeminiKey && !uiState.settings.offlineOnly -> MaterialTheme.colorScheme.primary
+            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+        },
         label = "mic_color"
     )
 
@@ -112,33 +106,127 @@ fun CaptureScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text("Ideasapp", style = MaterialTheme.typography.headlineMedium)
                     Text(
-                        "Speak or type anything — sorted in English only",
+                        "Speak up to 1 minute — AI files & reviews each item",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onOpenSettings() },
+                    color = if (uiState.hasGeminiKey && !uiState.settings.offlineOnly) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.errorContainer
+                    },
                     shape = RoundedCornerShape(10.dp)
                 ) {
                     Text(
-                        text = if (uiState.settings.offlineOnly || !uiState.hasGeminiKey) {
-                            "${uiState.settings.englishLocale.bcp47} · Offline"
-                        } else {
-                            "${uiState.settings.englishLocale.bcp47} · AI Ready"
+                        text = when {
+                            uiState.settings.offlineOnly -> "Offline Mode"
+                            uiState.hasGeminiKey -> "Gemini Ready"
+                            else -> "Add API Key"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                        color = if (uiState.hasGeminiKey && !uiState.settings.offlineOnly) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        },
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
             }
         }
 
-        // Hero Voice Capture Card
+        // Inline Direct Gemini API Key Setup Card (shown prominently when no key is saved yet!)
+        if (!uiState.hasGeminiKey) {
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Rounded.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text("Paste Google Gemini API Key", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        }
+                        Text(
+                            "Paste your Gemini key from Google AI Studio to enable continuous 1-minute voice recording, automatic sorting into Projects & Folders, and visual review. Stored encrypted on this phone only.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedTextField(
+                            value = apiKeyDraft,
+                            onValueChange = { apiKeyDraft = it },
+                            placeholder = { Text("AIza…") },
+                            singleLine = true,
+                            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showKey = !showKey }) {
+                                    Icon(
+                                        if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = "Show or hide API key"
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        Button(
+                            onClick = {
+                                onSaveApiKeyInline(apiKeyDraft)
+                                apiKeyDraft = ""
+                            },
+                            enabled = apiKeyDraft.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Save API Key & Activate AI")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Processing Banner
+        if (isProcessing) {
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+                        Column {
+                            Text("Organizing your note…", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                processingMessage,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Hero Continuous 1-Minute Voice Capture Card
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -152,16 +240,26 @@ fun CaptureScreen(
                         .padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    // Big Mic Orb + 60s Countdown Progress Ring
                     Box(contentAlignment = Alignment.Center) {
+                        if (voiceState.isListening) {
+                            CircularProgressIndicator(
+                                progress = { voiceState.progress },
+                                modifier = Modifier.size(120.dp),
+                                strokeWidth = 6.dp,
+                                color = MaterialTheme.colorScheme.error,
+                                trackColor = MaterialTheme.colorScheme.error.copy(alpha = 0.18f)
+                            )
+                        }
                         Box(
                             modifier = Modifier
-                                .size(106.dp)
+                                .size(104.dp)
                                 .scale(pulseScale)
                                 .clip(CircleShape)
                                 .background(
                                     Brush.radialGradient(
                                         colors = listOf(
-                                            micBgColor.copy(alpha = if (voiceState.isListening) 0.30f else 0.14f),
+                                            micBgColor.copy(alpha = if (voiceState.isListening) 0.28f else 0.14f),
                                             Color.Transparent
                                         )
                                     )
@@ -169,9 +267,11 @@ fun CaptureScreen(
                         )
                         Surface(
                             modifier = Modifier
-                                .size(78.dp)
+                                .size(82.dp)
                                 .clip(CircleShape)
-                                .clickable(onClick = onMicClick),
+                                .clickable(enabled = !isProcessing) {
+                                    if (voiceState.isListening) onFinishRecording() else onStartRecording()
+                                },
                             color = micBgColor,
                             shape = CircleShape,
                             shadowElevation = 6.dp
@@ -179,248 +279,111 @@ fun CaptureScreen(
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = if (voiceState.isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                                    contentDescription = if (voiceState.isListening) "Stop recording" else "Start voice capture",
+                                    contentDescription = if (voiceState.isListening) "Finish and process" else "Start 1-minute recording",
                                     tint = Color.White,
-                                    modifier = Modifier.size(34.dp)
+                                    modifier = Modifier.size(36.dp)
                                 )
                             }
                         }
                     }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = when {
-                            voiceState.isListening -> "Listening… tap to finish"
-                            voiceState.errorMessage != null -> voiceState.errorMessage
-                            else -> "Tap mic and speak naturally"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (voiceState.errorMessage != null) MaterialTheme.colorScheme.error
-                        else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    if (voiceState.isListening && voiceState.partialText.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "\"${voiceState.partialText}\"",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-                    OutlinedTextField(
-                        value = inputText,
-                        onValueChange = onInputChange,
-                        modifier = Modifier.fillMaxWidth(),
-                        placeholder = {
-                            Text("e.g. \"New idea for Business App: add dark mode this week\"")
-                        },
-                        minLines = 2,
-                        maxLines = 5,
-                        shape = RoundedCornerShape(14.dp),
-                        trailingIcon = {
-                            if (inputText.isNotEmpty()) {
-                                IconButton(onClick = onClearDrafts) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "Clear")
-                                }
-                            }
-                        }
-                    )
 
                     Spacer(modifier = Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = onAnalyzeLocal,
-                            enabled = inputText.isNotBlank() && !isAnalyzing,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp)
+
+                    if (voiceState.isListening) {
+                        val elapsedFormatted = "00:${voiceState.elapsedSeconds.toString().padStart(2, '0')}"
+                        Text(
+                            text = "$elapsedFormatted / 01:00",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Listening continuously — pause anytime! Auto-processes at 1:00.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            if (isAnalyzing) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                            }
-                            Text("Categorize")
-                        }
-                        if (uiState.hasGeminiKey && !uiState.settings.offlineOnly) {
                             OutlinedButton(
-                                onClick = onAnalyzeGemini,
-                                enabled = inputText.isNotBlank() && !isAnalyzing,
+                                onClick = onCancelRecording,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Cancel")
+                            }
+                            Button(
+                                onClick = onFinishRecording,
+                                modifier = Modifier.weight(1.4f),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
                                 Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("AI Sort")
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Finish & Sort")
                             }
                         }
-                    }
-                }
-            }
-        }
-
-        // Parsed Preview Cards
-        if (draftItems.isNotEmpty()) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        if (draftItems.size == 1) "Ready to File" else "Split into ${draftItems.size} Items",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    if (draftItems.size > 1) {
-                        Button(onClick = { onSaveAllDrafts(reminderEnabled) }) {
-                            Text("Save All")
-                        }
-                    }
-                }
-            }
-
-            itemsIndexed(draftItems) { idx, draft ->
-                val deptName = uiState.departmentName(draft.departmentId) ?: draft.suggestedDepartmentName ?: "Select Dept"
-                val projName = uiState.projectName(draft.projectId) ?: draft.suggestedProjectName ?: "Select Project"
-                val folderName = uiState.folderName(draft.folderId) ?: draft.preferredFolderKind.displayName
-
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FolderBadge(label = folderName, kind = draft.preferredFolderKind)
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                if (draft.classifierTier == ClassifierTier.GEMINI) {
-                                    Icon(
-                                        Icons.Rounded.AutoAwesome,
-                                        contentDescription = "Gemini AI",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                                Text(
-                                    "${(draft.confidence * 100).roundToInt()}% · ${draft.classifierTier.displayName}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = draft.title,
-                            onValueChange = { newTitle -> onUpdateDraft(idx) { it.copy(title = newTitle) } },
-                            label = { Text("Title") },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp)
+                    } else {
+                        Text(
+                            text = when {
+                                voiceState.errorMessage != null -> voiceState.errorMessage
+                                !uiState.hasGeminiKey -> "Add your Gemini API key above to record"
+                                else -> "Tap mic to speak continuously (up to 1 minute)"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (voiceState.errorMessage != null) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        // Location Chip
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { editingLocationIndex = idx },
-                            color = MaterialTheme.colorScheme.surface,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    Icons.Rounded.FolderOpen,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    "$deptName › $projName › $folderName",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    "Change",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            DateHorizonBadge(
-                                bucket = draft.dateBucket,
-                                dueAtMillis = draft.dueAtMillis,
-                                reminderEnabled = reminderEnabled && draft.dateBucket != DateBucket.NONE,
-                                onClick = { editingDateIndex = idx }
-                            )
-                            if (draft.dateBucket != DateBucket.NONE) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        Icons.Rounded.NotificationsActive,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Notify", style = MaterialTheme.typography.labelMedium)
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Switch(
-                                        checked = reminderEnabled,
-                                        onCheckedChange = { reminderEnabled = it }
-                                    )
-                                }
-                            }
-                        }
-
-                        if (draft.reason.isNotBlank()) {
+                        if (uiState.hasGeminiKey && !uiState.settings.offlineOnly) {
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                draft.reason,
+                                text = "Using ${uiState.settings.geminiModel.displayName} · Auto-files & reviews",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
+                    }
 
+                    // Companion Text Input
+                    if (!voiceState.isListening) {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        OutlinedTextField(
+                            value = inputText,
+                            onValueChange = onInputChange,
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = {
+                                Text("Or type a note: \"New idea for App, plus call Rahul tomorrow\"")
+                            },
+                            minLines = 2,
+                            maxLines = 4,
+                            shape = RoundedCornerShape(14.dp),
+                            trailingIcon = {
+                                if (inputText.isNotEmpty()) {
+                                    IconButton(onClick = { onInputChange("") }) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Clear")
+                                    }
+                                }
+                            }
+                        )
                         Spacer(modifier = Modifier.height(10.dp))
                         Button(
-                            onClick = { onSaveDraft(draft, reminderEnabled) },
+                            onClick = onProcessText,
+                            enabled = inputText.isNotBlank() && !isProcessing,
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp)
                         ) {
-                            Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                if (draft.departmentId != null && draft.projectId != null) "Save Entry"
-                                else "Save to Inbox"
+                                if (uiState.hasGeminiKey && !uiState.settings.offlineOnly) {
+                                    "Sort with Gemini AI & Review"
+                                } else {
+                                    "Sort Note & Review"
+                                }
                             )
                         }
                     }
@@ -428,19 +391,18 @@ fun CaptureScreen(
             }
         }
 
-        // Quick spoken examples hint
-        if (draftItems.isEmpty() && uiState.entries.isEmpty()) {
+        // Example hint when empty
+        if (uiState.entries.isEmpty()) {
             item {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Try saying:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                        Text("• \"New idea for App & Product: voice widget this week\"", style = MaterialTheme.typography.bodyMedium)
-                        Text("• \"Call designer for Growth & Marketing tomorrow at 5 pm\"", style = MaterialTheme.typography.bodyMedium)
-                        Text("• \"To-do for Personal: renew insurance next month\"", style = MaterialTheme.typography.bodyMedium)
-                        Text("• \"Save for later: redesign website after next quarter\"", style = MaterialTheme.typography.bodyMedium)
+                        Text("How it works:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        Text("1. Tap the mic and speak freely for up to 1 full minute (pauses are fine!).", style = MaterialTheme.typography.bodyMedium)
+                        Text("2. Tap Finish & Sort (or wait for 1:00 auto-stop).", style = MaterialTheme.typography.bodyMedium)
+                        Text("3. Gemini splits your thoughts, moves each into Department › Project › Folder, and opens a visual review one by one.", style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
@@ -464,57 +426,6 @@ fun CaptureScreen(
                     onDateClick = { onQuickDateChange(entry) }
                 )
             }
-        }
-    }
-
-    editingLocationIndex?.let { idx ->
-        val draft = draftItems.getOrNull(idx)
-        if (draft != null) {
-            LocationPickerSheet(
-                departments = uiState.departments,
-                projects = uiState.projects,
-                folders = uiState.folders,
-                initialDepartmentId = draft.departmentId,
-                initialProjectId = draft.projectId,
-                initialFolderId = draft.folderId,
-                onSelect = { dId, pId, fId ->
-                    val folder = uiState.folderById(fId)
-                    onUpdateDraft(idx) {
-                        it.copy(
-                            departmentId = dId,
-                            projectId = pId,
-                            folderId = fId,
-                            preferredFolderKind = folder?.let { f -> com.ideasapp.domain.model.FolderKind.fromString(f.kind) }
-                                ?: it.preferredFolderKind,
-                            confidence = 1f,
-                            classifierTier = ClassifierTier.MANUAL
-                        )
-                    }
-                },
-                onDismiss = { editingLocationIndex = null }
-            )
-        }
-    }
-
-    editingDateIndex?.let { idx ->
-        val draft = draftItems.getOrNull(idx)
-        if (draft != null) {
-            DateHorizonPickerSheet(
-                currentBucket = draft.dateBucket,
-                currentDueMillis = draft.dueAtMillis,
-                defaultReminderHour = uiState.settings.defaultReminderHour,
-                weekEndDay = uiState.settings.weekEndDay,
-                onSelect = { bucket, exactDt ->
-                    val dueMillis = DateHorizonResolver.resolveDueAtMillis(
-                        bucket = bucket,
-                        exactDateTime = exactDt,
-                        defaultReminderHour = uiState.settings.defaultReminderHour,
-                        weekEndDay = uiState.settings.weekEndDay
-                    )
-                    onUpdateDraft(idx) { it.copy(dateBucket = bucket, dueAtMillis = dueMillis) }
-                },
-                onDismiss = { editingDateIndex = null }
-            )
         }
     }
 }

@@ -33,12 +33,22 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
 import java.time.LocalDateTime
 
 data class UiEvent(
     val message: String,
     val undoEntryId: String? = null
 )
+
+data class ReviewState(
+    val entryIds: List<String> = emptyList(),
+    val currentIndex: Int = 0
+) {
+    val isActive: Boolean get() = entryIds.isNotEmpty() && currentIndex in entryIds.indices
+    val currentEntryId: String? get() = entryIds.getOrNull(currentIndex)
+    val total: Int get() = entryIds.size
+}
 
 data class MainUiState(
     val departments: List<DepartmentEntity> = emptyList(),
@@ -49,7 +59,8 @@ data class MainUiState(
     val settings: AppSettings = AppSettings(),
     val hasGeminiKey: Boolean = false
 ) {
-    fun departmentName(id: String?): String? = departments.firstOrNull { it.id == id }?.name
+    fun departmentById(id: String?): DepartmentEntity? = departments.firstOrNull { it.id == id }
+    fun departmentName(id: String?): String? = departmentById(id)?.name
     fun projectName(id: String?): String? = projects.firstOrNull { it.id == id }?.name
     fun folderById(id: String?): FolderEntity? = folders.firstOrNull { it.id == id }
     fun folderName(id: String?): String? = folderById(id)?.name
@@ -83,11 +94,14 @@ class MainViewModel(
     private val _captureInput = MutableStateFlow("")
     val captureInput: StateFlow<String> = _captureInput.asStateFlow()
 
-    private val _draftItems = MutableStateFlow<List<ParsedDraftItem>>(emptyList())
-    val draftItems: StateFlow<List<ParsedDraftItem>> = _draftItems.asStateFlow()
+    private val _isProcessing = MutableStateFlow(false)
+    val isProcessing: StateFlow<Boolean> = _isProcessing.asStateFlow()
 
-    private val _isAnalyzing = MutableStateFlow(false)
-    val isAnalyzing: StateFlow<Boolean> = _isAnalyzing.asStateFlow()
+    private val _processingMessage = MutableStateFlow("Processing with Gemini AI…")
+    val processingMessage: StateFlow<String> = _processingMessage.asStateFlow()
+
+    private val _reviewState = MutableStateFlow(ReviewState())
+    val reviewState: StateFlow<ReviewState> = _reviewState.asStateFlow()
 
     private val _selectedEntryId = MutableStateFlow<String?>(null)
     val selectedEntryId: StateFlow<String?> = _selectedEntryId.asStateFlow()
@@ -132,107 +146,240 @@ class MainViewModel(
     }
 
     fun startVoiceCapture() {
-        val locale = uiState.value.settings.englishLocale
-        container.voiceCaptureManager.startListening(locale) { transcript ->
-            _captureInput.value = transcript
-            analyzeInput(transcript, forceGemini = false)
+        val current = uiState.value
+        if (!current.hasGeminiKey) {
+            _events.tryEmit(UiEvent("Paste your Google Gemini API key first to start AI voice capture."))
+            return
+        }
+        if (current.settings.offlineOnly) {
+            _events.tryEmit(UiEvent("Turn off Offline-Only Mode in Settings to use direct Gemini voice capture."))
+            return
+        }
+        container.voiceCaptureManager.startRecording { audioFile ->
+            processRecordedAudio(audioFile)
         }
     }
 
-    fun stopVoiceCapture() {
-        container.voiceCaptureManager.stop()
+    fun finishVoiceCaptureAndProcess() {
+        container.voiceCaptureManager.finishAndProcess()
+    }
+
+    fun cancelVoiceCapture() {
+        container.voiceCaptureManager.cancelRecording()
     }
 
     fun clearVoiceError() {
         container.voiceCaptureManager.clearError()
     }
 
-    fun analyzeInput(text: String = _captureInput.value, forceGemini: Boolean = false) {
+    private fun processRecordedAudio(audioFile: File) {
+        viewModelScope.launch {
+            _isProcessing.value = true
+            _processingMessage.value = "Gemini AI is listening, sorting into Projects & Folders…"
+            try {
+                val taxonomy = container.repository.getTaxonomySnapshot()
+                val result = container.orchestrator.classifyAudio(
+                    audioFile = audioFile,
+                    taxonomy = taxonomy
+                )
+                if (result.items.isEmpty()) {
+                    _events.tryEmit(UiEvent(result.errorNote ?: "Could not understand the voice note. Please try again."))
+                    return@launch
+                }
+                val savedIds = autoFileItems(result.items)
+                if (savedIds.isNotEmpty()) {
+                    _reviewState.value = ReviewState(entryIds = savedIds, currentIndex = 0)
+                }
+            } finally {
+                runCatching { audioFile.delete() }
+                _isProcessing.value = false
+            }
+        }
+    }
+
+    fun processTextAndAutoFile(text: String = _captureInput.value) {
         val cleaned = text.trim()
         if (cleaned.isEmpty()) {
-            _events.tryEmit(UiEvent("Speak or type something in English first."))
+            _events.tryEmit(UiEvent("Speak a voice note or type something in English first."))
             return
         }
         viewModelScope.launch {
-            _isAnalyzing.value = true
+            _isProcessing.value = true
+            _processingMessage.value = if (uiState.value.hasGeminiKey && !uiState.value.settings.offlineOnly) {
+                "Gemini AI is categorizing your note…"
+            } else {
+                "Sorting locally…"
+            }
             try {
                 val taxonomy = container.repository.getTaxonomySnapshot()
                 val result = container.orchestrator.classify(
                     rawInput = cleaned,
                     taxonomy = taxonomy,
-                    forceGemini = forceGemini
+                    forceGemini = false
                 )
-                _draftItems.value = result.items
                 if (result.errorNote != null) {
                     _events.tryEmit(UiEvent(result.errorNote))
-                } else if (result.usedGemini && result.items.size > 1) {
-                    _events.tryEmit(UiEvent("Gemini AI split your note into ${result.items.size} items."))
+                }
+                val savedIds = autoFileItems(result.items, fallbackRawText = cleaned)
+                _captureInput.value = ""
+                if (savedIds.isNotEmpty()) {
+                    _reviewState.value = ReviewState(entryIds = savedIds, currentIndex = 0)
                 }
             } finally {
-                _isAnalyzing.value = false
+                _isProcessing.value = false
             }
         }
     }
 
-    fun updateDraft(index: Int, transform: (ParsedDraftItem) -> ParsedDraftItem) {
-        val list = _draftItems.value.toMutableList()
-        if (index in list.indices) {
-            list[index] = transform(list[index])
-            _draftItems.value = list
-        }
-    }
+    /**
+     * Automatically files each parsed item straight into its matched Department -> Project -> Folder
+     * (creating any clearly named new Department / Project / Folder when Gemini suggests one),
+     * schedules local due-date notifications, and returns the saved entry IDs for visual review.
+     */
+    private suspend fun autoFileItems(
+        items: List<ParsedDraftItem>,
+        fallbackRawText: String = ""
+    ): List<String> {
+        val savedIds = mutableListOf<String>()
 
-    fun clearDrafts() {
-        _draftItems.value = emptyList()
-        _captureInput.value = ""
-        container.voiceCaptureManager.clearTexts()
-    }
+        for (item in items) {
+            val tax = container.repository.getTaxonomySnapshot()
 
-    fun saveDraftItem(item: ParsedDraftItem, reminderEnabled: Boolean = true) {
-        viewModelScope.launch {
-            val raw = _captureInput.value.ifBlank { item.body }
-            val hasCompleteLocation = item.departmentId != null && item.projectId != null && item.folderId != null
-            val needsReview = !hasCompleteLocation || (item.confidence < uiState.value.settings.confidenceThreshold && item.classifierTier == ClassifierTier.LOCAL)
+            // 1. Resolve or create Department
+            var deptId = item.departmentId
+            if (deptId == null && !item.suggestedDepartmentName.isNullOrBlank()) {
+                val existing = tax.departments.firstOrNull {
+                    it.name.equals(item.suggestedDepartmentName.trim(), ignoreCase = true)
+                }
+                deptId = existing?.id ?: container.repository.addDepartment(
+                    name = item.suggestedDepartmentName.trim(),
+                    keywordsCsv = item.suggestedDepartmentName.trim().lowercase()
+                ).id
+            }
 
+            // 2. Resolve or create Project under Department (auto-creates Ideas, Actions, To-Dos, Later folders!)
+            var projId = item.projectId
+            val desiredProjName = item.suggestedProjectName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: if (deptId != null && projId == null) "General" else null
+            if (projId == null && desiredProjName != null && deptId != null) {
+                val refreshedForProj = container.repository.getTaxonomySnapshot()
+                val existing = refreshedForProj.projects.firstOrNull {
+                    it.departmentId == deptId && it.name.equals(desiredProjName, ignoreCase = true)
+                }
+                projId = existing?.id ?: container.repository.addProjectWithDefaultFolders(
+                    departmentId = deptId,
+                    name = desiredProjName,
+                    keywordsCsv = desiredProjName.lowercase()
+                ).id
+            }
+
+            // 3. Resolve or ensure Folder under Project
+            var folderId = item.folderId
+            if (folderId == null && projId != null) {
+                folderId = if (!item.suggestedFolderName.isNullOrBlank()) {
+                    val refreshed = container.repository.getTaxonomySnapshot()
+                    refreshed.folders.firstOrNull {
+                        it.projectId == projId && it.name.equals(item.suggestedFolderName.trim(), ignoreCase = true)
+                    }?.id ?: container.repository.addFolder(
+                        projectId = projId,
+                        name = item.suggestedFolderName.trim(),
+                        kind = FolderKind.CUSTOM,
+                        keywordsCsv = item.suggestedFolderName.trim().lowercase()
+                    ).id
+                } else {
+                    container.repository.ensureFolderForProject(projId, item.preferredFolderKind).id
+                }
+            }
+
+            val completelyFiled = deptId != null && projId != null && folderId != null
+            val raw = item.transcript.ifBlank { fallbackRawText.ifBlank { item.body } }
             val saved = container.repository.saveEntry(
                 rawText = raw,
                 title = item.title,
                 body = item.body,
-                departmentId = item.departmentId,
-                projectId = item.projectId,
-                folderId = item.folderId,
+                departmentId = deptId,
+                projectId = projId,
+                folderId = folderId,
                 preferredFolderKind = item.preferredFolderKind,
                 dateBucket = item.dateBucket,
                 dueAtMillis = item.dueAtMillis,
-                reminderEnabled = reminderEnabled && item.dueAtMillis != null,
+                reminderEnabled = item.dueAtMillis != null,
                 classifierTier = item.classifierTier,
                 confidence = item.confidence,
                 reason = item.reason,
-                needsReview = needsReview
+                // File straight into Department -> Project -> Folder; only truly unassigned items go to Inbox!
+                needsReview = !completelyFiled
             )
+
             if (saved.reminderEnabled) {
                 container.reminderScheduler.scheduleForEntry(saved)
             }
-            if (hasCompleteLocation) {
-                container.repository.recordFeedback(raw, saved.departmentId, saved.projectId, saved.folderId)
-            }
+            savedIds.add(saved.id)
+        }
 
-            val remaining = _draftItems.value.filterNot { it === item }
-            _draftItems.value = remaining
-            if (remaining.isEmpty()) {
-                _captureInput.value = ""
-                container.voiceCaptureManager.clearTexts()
-            }
+        return savedIds
+    }
 
-            val destMsg = if (needsReview) "Saved to Inbox for review" else "Saved to ${uiState.value.locationLabel(saved)}"
-            _events.tryEmit(UiEvent(destMsg, undoEntryId = saved.id))
+    // Visual Review Wizard controls
+    fun confirmCurrentReviewItem(entry: EntryEntity, updatedTitle: String) {
+        viewModelScope.launch {
+            val cleaned = entry.copy(
+                title = updatedTitle.ifBlank { entry.title },
+                needsReview = false
+            )
+            container.repository.updateEntry(cleaned)
+            if (cleaned.departmentId != null && cleaned.projectId != null && cleaned.folderId != null) {
+                container.repository.recordFeedback(
+                    cleaned.rawText,
+                    cleaned.departmentId,
+                    cleaned.projectId,
+                    cleaned.folderId
+                )
+            }
+            advanceReviewOrClose()
         }
     }
 
-    fun saveAllDrafts(reminderEnabled: Boolean = true) {
-        val snapshot = _draftItems.value.toList()
-        if (snapshot.isEmpty()) return
-        snapshot.forEach { saveDraftItem(it, reminderEnabled) }
+    fun reviewPrevious() {
+        val state = _reviewState.value
+        if (state.currentIndex > 0) {
+            _reviewState.value = state.copy(currentIndex = state.currentIndex - 1)
+        }
+    }
+
+    fun advanceReviewOrClose() {
+        val state = _reviewState.value
+        if (state.currentIndex + 1 < state.entryIds.size) {
+            _reviewState.value = state.copy(currentIndex = state.currentIndex + 1)
+        } else {
+            _reviewState.value = ReviewState()
+            _events.tryEmit(UiEvent("Review complete! All items filed."))
+        }
+    }
+
+    fun dismissReview() {
+        _reviewState.value = ReviewState()
+    }
+
+    fun deleteEntryFromReview(entryId: String) {
+        viewModelScope.launch {
+            val existing = container.repository.getEntryById(entryId)
+            if (existing != null) {
+                container.reminderScheduler.cancelForEntry(existing.notificationId)
+            }
+            container.repository.deleteEntry(entryId)
+            val state = _reviewState.value
+            val remaining = state.entryIds.filterNot { it == entryId }
+            if (remaining.isEmpty()) {
+                _reviewState.value = ReviewState()
+            } else {
+                _reviewState.value = ReviewState(
+                    entryIds = remaining,
+                    currentIndex = state.currentIndex.coerceAtMost(remaining.lastIndex)
+                )
+            }
+            _events.tryEmit(UiEvent("Entry removed"))
+        }
     }
 
     fun openEntry(entryId: String?) {
@@ -256,7 +403,8 @@ class MainViewModel(
         entry: EntryEntity,
         departmentId: String?,
         projectId: String?,
-        folderId: String?
+        folderId: String?,
+        keepInReview: Boolean = false
     ) {
         viewModelScope.launch {
             val folderKind = uiState.value.folderById(folderId)?.kind ?: entry.preferredFolderKind
@@ -265,12 +413,14 @@ class MainViewModel(
                 projectId = projectId,
                 folderId = folderId,
                 preferredFolderKind = folderKind,
-                needsReview = false,
+                needsReview = keepInReview,
                 classifierTier = ClassifierTier.MANUAL.name
             )
             container.repository.updateEntry(updated)
             container.repository.recordFeedback(entry.rawText, departmentId, projectId, folderId)
-            _events.tryEmit(UiEvent("Filed to ${uiState.value.locationLabel(updated)}"))
+            if (!keepInReview) {
+                _events.tryEmit(UiEvent("Filed to ${uiState.value.locationLabel(updated)}"))
+            }
         }
     }
 
@@ -332,7 +482,8 @@ class MainViewModel(
 
     fun resortEntryWithGemini(entry: EntryEntity) {
         viewModelScope.launch {
-            _isAnalyzing.value = true
+            _isProcessing.value = true
+            _processingMessage.value = "Re-sorting with Gemini AI…"
             try {
                 val taxonomy = container.repository.getTaxonomySnapshot()
                 val res = container.orchestrator.classify(entry.rawText, taxonomy, forceGemini = true)
@@ -354,38 +505,20 @@ class MainViewModel(
                     classifierTier = first.classifierTier.name,
                     confidence = first.confidence,
                     reason = first.reason,
-                    needsReview = first.departmentId == null || first.projectId == null || first.folderId == null
+                    needsReview = true
                 )
                 container.repository.updateEntry(updated)
                 if (updated.reminderEnabled) container.reminderScheduler.scheduleForEntry(updated)
 
-                // If Gemini split a long note into extra items, save the rest too!
+                val reviewIds = mutableListOf(updated.id)
                 if (res.items.size > 1) {
-                    res.items.drop(1).forEach { extra ->
-                        val created = container.repository.saveEntry(
-                            rawText = entry.rawText,
-                            title = extra.title,
-                            body = extra.body,
-                            departmentId = extra.departmentId,
-                            projectId = extra.projectId,
-                            folderId = extra.folderId,
-                            preferredFolderKind = extra.preferredFolderKind,
-                            dateBucket = extra.dateBucket,
-                            dueAtMillis = extra.dueAtMillis,
-                            reminderEnabled = extra.dueAtMillis != null,
-                            classifierTier = ClassifierTier.GEMINI,
-                            confidence = extra.confidence,
-                            reason = extra.reason,
-                            needsReview = extra.departmentId == null || extra.projectId == null
-                        )
-                        if (created.reminderEnabled) container.reminderScheduler.scheduleForEntry(created)
-                    }
-                    _events.tryEmit(UiEvent("Gemini AI split into ${res.items.size} entries."))
-                } else {
-                    _events.tryEmit(UiEvent("Re-sorted with Gemini AI"))
+                    val extras = autoFileItems(res.items.drop(1), fallbackRawText = entry.rawText)
+                    reviewIds.addAll(extras)
                 }
+                _selectedEntryId.value = null
+                _reviewState.value = ReviewState(entryIds = reviewIds, currentIndex = 0)
             } finally {
-                _isAnalyzing.value = false
+                _isProcessing.value = false
             }
         }
     }
@@ -493,21 +626,18 @@ class MainViewModel(
         }
     }
 
-    fun setDailyDigestHour(hour: Int) {
-        viewModelScope.launch {
-            container.settingsStore.setDailyDigestHour(hour)
-            if (uiState.value.settings.dailyDigestEnabled) {
-                DailyDigestWorker.schedule(appContext, true, hour)
-            }
-        }
-    }
-
     fun saveGeminiApiKey(rawKey: String) {
         container.apiKeyCipher.saveApiKey(rawKey)
         val hasKey = container.apiKeyCipher.hasApiKey()
         _hasGeminiKey.value = hasKey
         _geminiTestStatus.value = null
-        _events.tryEmit(UiEvent(if (hasKey) "API key saved encrypted on device" else "API key cleared"))
+        if (hasKey) {
+            viewModelScope.launch {
+                // Ensure direct Gemini mode is active immediately when user pastes a key
+                container.settingsStore.setOfflineOnly(false)
+            }
+        }
+        _events.tryEmit(UiEvent(if (hasKey) "Gemini API key saved! Ready for 1-min voice capture." else "API key cleared"))
     }
 
     fun clearGeminiApiKey() {
@@ -528,7 +658,7 @@ class MainViewModel(
             val res = container.geminiClassifier.testConnection(key, uiState.value.settings.geminiModel)
             _geminiTestStatus.value = res.fold(
                 onSuccess = { it },
-                onFailure = { "Failed: ${it.message?.take(120)}" }
+                onFailure = { "Failed: ${it.message?.take(140)}" }
             )
         }
     }
