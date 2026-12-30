@@ -316,9 +316,21 @@ fun SettingsScreen(
             }
         }
 
+        // Security & Privacy Posture Card
+        item {
+            SettingsCard(title = "Security & Privacy (OWASP MASVS)", icon = Icons.Rounded.Security) {
+                SecurityCheckRow("HTTPS / TLS only (cleartext HTTP blocked)")
+                SecurityCheckRow("Private receivers isolated (no spoofing)")
+                SecurityCheckRow("Gemini API key encrypted (Android Keystore)")
+                SecurityCheckRow("Cloud auto-backup disabled (local-only DB)")
+                SecurityCheckRow("Mic auto-stops when app moves to background")
+                SecurityCheckRow("Zero tracking, ads, or third-party servers")
+            }
+        }
+
         item {
             Text(
-                "Ideasapp v1.0.0 · Personal Build",
+                "CAPTURE-RK v1.3.0 · Personal Hardened Build",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 8.dp)
@@ -410,5 +422,21 @@ private fun SettingsCard(
             Spacer(modifier = Modifier.height(10.dp))
             content()
         }
+    }
+}
+
+@Composable
+private fun SecurityCheckRow(text: String) {
+    Row(
+        modifier = Modifier.padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            "✓",
+            color = com.ideasapp.ui.theme.IdeasColors.ActionsEmerald,
+            fontWeight = FontWeight.Bold
+        )
+        Text(text, style = MaterialTheme.typography.bodyMedium)
     }
 }

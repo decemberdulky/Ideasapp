@@ -31,7 +31,7 @@ import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.QuestionAnswer
-import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.TipsAndUpdates
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -626,7 +626,7 @@ private fun QuestionAnswerCard(
                     enabled = answer.isNotBlank()
                 ) {
                     Icon(
-                        Icons.Rounded.Send,
+                        Icons.AutoMirrored.Rounded.Send,
                         contentDescription = "Save answer",
                         tint = if (answer.isNotBlank()) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.onSurfaceVariant

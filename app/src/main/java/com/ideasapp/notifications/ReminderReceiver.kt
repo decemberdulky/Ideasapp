@@ -10,6 +10,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
+/**
+ * Private (exported="false") receiver for internal alarm and notification actions only.
+ * Cannot be invoked or spoofed by other apps.
+ */
 class ReminderReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -19,13 +23,6 @@ class ReminderReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 when (intent.action) {
-                    Intent.ACTION_BOOT_COMPLETED,
-                    Intent.ACTION_TIME_CHANGED,
-                    Intent.ACTION_TIMEZONE_CHANGED -> {
-                        val active = app.container.repository.getEntriesWithActiveReminders()
-                        app.container.reminderScheduler.rescheduleAll(active)
-                    }
-
                     ACTION_FIRE_REMINDER -> {
                         val entryId = intent.getStringExtra(NotificationHelper.EXTRA_ENTRY_ID) ?: return@launch
                         val entry = app.container.repository.getEntryById(entryId) ?: return@launch

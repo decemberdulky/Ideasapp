@@ -14,7 +14,8 @@ import com.ideasapp.domain.model.FolderKind
 
 object IdeasColors {
     val IndigoPrimary = Color(0xFF4F46E5)
-    val IndigoLight = Color(0xFF818CF8)
+    val IndigoDeep = Color(0xFF3730A3)
+    val VioletAccent = Color(0xFF7C3AED)
     val IdeasAmber = Color(0xFFD97706)
     val IdeasAmberBg = Color(0xFFFEF3C7)
     val ActionsEmerald = Color(0xFF059669)
@@ -49,23 +50,26 @@ object IdeasColors {
 }
 
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF4F46E5),
+    primary = Color(0xFF4338CA),
     onPrimary = Color.White,
     primaryContainer = Color(0xFFE0E7FF),
     onPrimaryContainer = Color(0xFF1E1B4B),
-    secondary = Color(0xFF0D9488),
+    secondary = Color(0xFF0F766E),
     onSecondary = Color.White,
     secondaryContainer = Color(0xFFCCFBF1),
     onSecondaryContainer = Color(0xFF134E4A),
-    background = Color(0xFFF8FAFC),
+    tertiary = Color(0xFF7C3AED),
+    background = Color(0xFFF6F7FB),
     onBackground = Color(0xFF0F172A),
     surface = Color.White,
     onSurface = Color(0xFF0F172A),
-    surfaceVariant = Color(0xFFF1F5F9),
+    surfaceVariant = Color(0xFFEEF2F7),
     onSurfaceVariant = Color(0xFF475569),
     outline = Color(0xFFCBD5E1),
-    error = Color(0xFFE11D48),
-    onError = Color.White
+    error = Color(0xFFDC2626),
+    onError = Color.White,
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFF7F1D1D)
 )
 
 private val DarkColors = darkColorScheme(
@@ -77,7 +81,8 @@ private val DarkColors = darkColorScheme(
     onSecondary = Color(0xFF042F2E),
     secondaryContainer = Color(0xFF115E59),
     onSecondaryContainer = Color(0xFFCCFBF1),
-    background = Color(0xFF0B1120),
+    tertiary = Color(0xFFA78BFA),
+    background = Color(0xFF090E1A),
     onBackground = Color(0xFFF1F5F9),
     surface = Color(0xFF111827),
     onSurface = Color(0xFFF1F5F9),
@@ -85,20 +90,23 @@ private val DarkColors = darkColorScheme(
     onSurfaceVariant = Color(0xFF94A3B8),
     outline = Color(0xFF334155),
     error = Color(0xFFFB7185),
-    onError = Color(0xFF4C0519)
+    onError = Color(0xFF4C0519),
+    errorContainer = Color(0xFF4C0519),
+    onErrorContainer = Color(0xFFFFE4E6)
 )
 
 private val IdeasTypography = Typography(
     headlineMedium = TextStyle(
-        fontWeight = FontWeight.Bold,
+        fontWeight = FontWeight.ExtraBold,
         fontSize = 26.sp,
         lineHeight = 32.sp,
-        letterSpacing = (-0.5).sp
+        letterSpacing = (-0.6).sp
     ),
     titleLarge = TextStyle(
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = FontWeight.Bold,
         fontSize = 20.sp,
-        lineHeight = 26.sp
+        lineHeight = 26.sp,
+        letterSpacing = (-0.3).sp
     ),
     titleMedium = TextStyle(
         fontWeight = FontWeight.SemiBold,
@@ -118,7 +126,8 @@ private val IdeasTypography = Typography(
     labelSmall = TextStyle(
         fontWeight = FontWeight.SemiBold,
         fontSize = 11.sp,
-        lineHeight = 14.sp
+        lineHeight = 14.sp,
+        letterSpacing = 0.2.sp
     )
 )
 

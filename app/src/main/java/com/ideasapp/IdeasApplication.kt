@@ -24,6 +24,7 @@ class IdeasApplication : Application() {
         NotificationHelper.createChannels(this)
 
         appScope.launch {
+            container.voiceCaptureManager.cleanupOrphanedAudioFiles()
             IdeasDatabase.seedIfEmpty(container.database)
             val settings = container.settingsStore.getCurrent()
             DailyDigestWorker.schedule(

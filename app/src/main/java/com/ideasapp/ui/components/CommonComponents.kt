@@ -187,24 +187,44 @@ fun EntryCard(
     val isDone = EntryStatus.fromString(entry.status) == EntryStatus.DONE
     val bucket = DateBucket.fromString(entry.dateBucket)
     val overdue = DateHorizonResolver.isOverdue(EntryStatus.fromString(entry.status), entry.dueAtMillis)
+    val accentColor = when {
+        isDone -> IdeasColors.ActionsEmerald.copy(alpha = 0.45f)
+        overdue -> IdeasColors.OverdueRose
+        else -> IdeasColors.folderTint(folderKind)
+    }
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick),
         color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
+        tonalElevation = if (isDone) 0.dp else 1.dp,
         border = BorderStroke(
             width = 1.dp,
             color = if (overdue && !isDone) IdeasColors.OverdueRose.copy(alpha = 0.45f)
-            else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+            else MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
         )
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.Top
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(64.dp)
+                    .padding(vertical = 10.dp)
+                    .clip(RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp))
+                    .background(accentColor)
+            )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 8.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.Top
+            ) {
             IconButton(
                 onClick = onToggleDone,
                 modifier = Modifier.size(32.dp)
@@ -270,6 +290,7 @@ fun EntryCard(
                     onClick = onDateClick,
                     modifier = Modifier.padding(top = 2.dp)
                 )
+            }
             }
         }
     }

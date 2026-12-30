@@ -197,8 +197,10 @@ class GeminiApiClassifier(
         weekEndDay: WeekEndDay = WeekEndDay.SUNDAY
     ): Result<List<ParsedDraftItem>> = withContext(Dispatchers.IO) {
         runCatching {
+            val sizeBytes = audioFile.length()
+            if (sizeBytes <= 0L) error("Audio recording is empty.")
+            if (sizeBytes > 2_000_000L) error("Audio recording is too large (${sizeBytes / 1024} KB). Keep notes under 1 minute.")
             val bytes = audioFile.readBytes()
-            if (bytes.isEmpty()) error("Audio recording is empty.")
             val base64Audio = Base64.encodeToString(bytes, Base64.NO_WRAP)
 
             val systemPrompt = buildSystemPrompt(taxonomy, now, weekEndDay, isAudio = true)

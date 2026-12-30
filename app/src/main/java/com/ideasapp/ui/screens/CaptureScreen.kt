@@ -1,6 +1,7 @@
 package com.ideasapp.ui.screens
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -27,10 +28,13 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,8 +59,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.ideasapp.data.local.EntryEntity
+import com.ideasapp.domain.model.DateBucket
+import com.ideasapp.domain.model.DateHorizonResolver
+import com.ideasapp.domain.model.EntryStatus
+import com.ideasapp.domain.model.ScheduleFilter
 import com.ideasapp.speech.VoiceState
 import com.ideasapp.ui.components.EntryCard
+import com.ideasapp.ui.theme.IdeasColors
 import com.ideasapp.ui.viewmodel.MainUiState
 
 @Composable
@@ -82,6 +91,17 @@ fun CaptureScreen(
     var apiKeyDraft by remember { mutableStateOf("") }
     var showKey by remember { mutableStateOf(false) }
 
+    val openCount = uiState.entries.count { EntryStatus.fromString(it.status) == EntryStatus.OPEN }
+    val todayCount = uiState.entries.count {
+        DateHorizonResolver.matchesScheduleFilter(
+            ScheduleFilter.TODAY, EntryStatus.fromString(it.status),
+            DateBucket.fromString(it.dateBucket), it.dueAtMillis
+        ) && EntryStatus.fromString(it.status) == EntryStatus.OPEN
+    }
+    val overdueCount = uiState.entries.count {
+        DateHorizonResolver.isOverdue(EntryStatus.fromString(it.status), it.dueAtMillis)
+    }
+
     val pulseScale by animateFloatAsState(
         targetValue = if (voiceState.isListening) 1.06f + (voiceState.amplitude * 0.25f) else 1f,
         label = "mic_pulse"
@@ -90,7 +110,7 @@ fun CaptureScreen(
         targetValue = when {
             voiceState.isListening -> MaterialTheme.colorScheme.error
             uiState.hasGeminiKey && !uiState.settings.offlineOnly -> MaterialTheme.colorScheme.primary
-            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
         },
         label = "mic_color"
     )
@@ -100,7 +120,7 @@ fun CaptureScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Header
+        // Branded Header
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -108,94 +128,95 @@ fun CaptureScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Ideasapp", style = MaterialTheme.typography.headlineMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("CAPTURE-RK", style = MaterialTheme.typography.headlineMedium)
+                        Icon(
+                            Icons.Rounded.VerifiedUser,
+                            contentDescription = "Hardened",
+                            tint = IdeasColors.ActionsEmerald,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                     Text(
-                        "Speak up to 1 minute — AI files & reviews each item",
+                        "Voice to Department › Project › Folder",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Surface(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(20.dp))
                         .clickable { onOpenSettings() },
                     color = if (uiState.hasGeminiKey && !uiState.settings.offlineOnly) {
-                        MaterialTheme.colorScheme.primaryContainer
+                        IdeasColors.ActionsEmerald.copy(alpha = 0.14f)
                     } else {
                         MaterialTheme.colorScheme.errorContainer
                     },
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text(
-                        text = when {
-                            uiState.settings.offlineOnly -> "Offline Mode"
-                            uiState.hasGeminiKey -> "Gemini Ready"
-                            else -> "Add API Key"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = if (uiState.hasGeminiKey && !uiState.settings.offlineOnly) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onErrorContainer
-                        },
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
-                }
-            }
-        }
-
-        // Subtle live AI Memory indicator pill
-        if (uiState.memoryFacts.isNotEmpty() || uiState.projectMemories.isNotEmpty()) {
-            item {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { onOpenBrain() },
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(20.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                "AI Memory active: ${uiState.memoryFacts.size} rule(s) · ${uiState.projectMemories.count { it.scopeType == "PROJECT" }} project profile(s)",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                        }
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (uiState.hasGeminiKey && !uiState.settings.offlineOnly) IdeasColors.ActionsEmerald
+                                    else MaterialTheme.colorScheme.error
+                                )
+                        )
                         Text(
-                            "Open",
+                            text = when {
+                                uiState.settings.offlineOnly -> "Offline"
+                                uiState.hasGeminiKey -> "AI Live"
+                                else -> "Add Key"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
+                            color = if (uiState.hasGeminiKey && !uiState.settings.offlineOnly) IdeasColors.ActionsEmerald
+                            else MaterialTheme.colorScheme.onErrorContainer
                         )
                     }
                 }
             }
         }
 
-        // Inline Direct Gemini API Key Setup Card (shown prominently when no key is saved yet!)
+        // Glanceable 4-Stat Strip
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                QuickStatTile("Open", "$openCount", MaterialTheme.colorScheme.primary, Modifier.weight(1f))
+                QuickStatTile("Today", "$todayCount", IdeasColors.TodosSky, Modifier.weight(1f))
+                QuickStatTile(
+                    "Overdue",
+                    "$overdueCount",
+                    if (overdueCount > 0) IdeasColors.OverdueRose else MaterialTheme.colorScheme.onSurfaceVariant,
+                    Modifier.weight(1f)
+                )
+                QuickStatTile(
+                    "AI Rules",
+                    "${uiState.memoryFacts.size}",
+                    IdeasColors.LaterViolet,
+                    Modifier
+                        .weight(1f)
+                        .clickable { onOpenBrain() }
+                )
+            }
+        }
+
+        // Inline Direct Gemini API Key Setup Card (shown when no key saved)
         if (!uiState.hasGeminiKey) {
             item {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(22.dp),
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.38f))
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -203,7 +224,7 @@ fun CaptureScreen(
                             Text("Paste Google Gemini API Key", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         }
                         Text(
-                            "Paste your Gemini key from Google AI Studio to enable continuous 1-minute voice recording, automatic sorting into Projects & Folders, and visual review. Stored encrypted on this phone only.",
+                            "Stored encrypted with Android Keystore on this device only. Zero third-party servers — connects only to Google Gemini over HTTPS.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -222,7 +243,7 @@ fun CaptureScreen(
                                 }
                             },
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(14.dp)
                         )
                         Button(
                             onClick = {
@@ -231,11 +252,11 @@ fun CaptureScreen(
                             },
                             enabled = apiKeyDraft.isNotBlank(),
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(14.dp)
                         ) {
                             Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Save API Key & Activate AI")
+                            Text("Save Key & Activate AI")
                         }
                     }
                 }
@@ -248,15 +269,15 @@ fun CaptureScreen(
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
                 ) {
                     Row(
-                        modifier = Modifier.padding(20.dp),
+                        modifier = Modifier.padding(18.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+                        CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 3.dp)
                         Column {
                             Text("Organizing your note…", style = MaterialTheme.typography.titleMedium)
                             Text(
@@ -270,40 +291,40 @@ fun CaptureScreen(
             }
         }
 
-        // Hero Continuous 1-Minute Voice Capture Card
+        // Flagship Continuous 1-Minute Studio Card
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(26.dp),
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                tonalElevation = 2.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(20.dp),
+                        .padding(22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Big Mic Orb + 60s Countdown Progress Ring
                     Box(contentAlignment = Alignment.Center) {
                         if (voiceState.isListening) {
                             CircularProgressIndicator(
                                 progress = { voiceState.progress },
-                                modifier = Modifier.size(120.dp),
+                                modifier = Modifier.size(126.dp),
                                 strokeWidth = 6.dp,
                                 color = MaterialTheme.colorScheme.error,
-                                trackColor = MaterialTheme.colorScheme.error.copy(alpha = 0.18f)
+                                trackColor = MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
                             )
                         }
                         Box(
                             modifier = Modifier
-                                .size(104.dp)
+                                .size(110.dp)
                                 .scale(pulseScale)
                                 .clip(CircleShape)
                                 .background(
                                     Brush.radialGradient(
                                         colors = listOf(
-                                            micBgColor.copy(alpha = if (voiceState.isListening) 0.28f else 0.14f),
+                                            micBgColor.copy(alpha = if (voiceState.isListening) 0.30f else 0.14f),
                                             Color.Transparent
                                         )
                                     )
@@ -311,39 +332,42 @@ fun CaptureScreen(
                         )
                         Surface(
                             modifier = Modifier
-                                .size(82.dp)
+                                .size(86.dp)
                                 .clip(CircleShape)
                                 .clickable(enabled = !isProcessing) {
                                     if (voiceState.isListening) onFinishRecording() else onStartRecording()
                                 },
                             color = micBgColor,
                             shape = CircleShape,
-                            shadowElevation = 6.dp
+                            shadowElevation = 8.dp
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = if (voiceState.isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
                                     contentDescription = if (voiceState.isListening) "Finish and process" else "Start 1-minute recording",
                                     tint = Color.White,
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.size(38.dp)
                                 )
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
 
                     if (voiceState.isListening) {
+                        // Animated 5-bar waveform visualizer
+                        VoiceWaveformBars(amplitude = voiceState.amplitude, color = MaterialTheme.colorScheme.error)
+                        Spacer(modifier = Modifier.height(8.dp))
                         val elapsedFormatted = "00:${voiceState.elapsedSeconds.toString().padStart(2, '0')}"
                         Text(
                             text = "$elapsedFormatted / 01:00",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.ExtraBold,
                             color = MaterialTheme.colorScheme.error
                         )
-                        Spacer(modifier = Modifier.height(4.dp))
+                        Spacer(modifier = Modifier.height(3.dp))
                         Text(
-                            text = "Listening continuously — pause anytime! Auto-processes at 1:00.",
+                            text = "Recording continuously · auto-stops at 1:00",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -355,7 +379,7 @@ fun CaptureScreen(
                             OutlinedButton(
                                 onClick = onCancelRecording,
                                 modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp)
+                                shape = RoundedCornerShape(14.dp)
                             ) {
                                 Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -363,8 +387,9 @@ fun CaptureScreen(
                             }
                             Button(
                                 onClick = onFinishRecording,
-                                modifier = Modifier.weight(1.4f),
-                                shape = RoundedCornerShape(12.dp)
+                                modifier = Modifier.weight(1.5f),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                             ) {
                                 Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
@@ -375,8 +400,8 @@ fun CaptureScreen(
                         Text(
                             text = when {
                                 voiceState.errorMessage != null -> voiceState.errorMessage
-                                !uiState.hasGeminiKey -> "Add your Gemini API key above to record"
-                                else -> "Tap mic to speak continuously (up to 1 minute)"
+                                !uiState.hasGeminiKey -> "Add your Gemini API key above to start"
+                                else -> "Tap mic to speak up to 1 minute"
                             },
                             style = MaterialTheme.typography.labelMedium,
                             color = if (voiceState.errorMessage != null) MaterialTheme.colorScheme.error
@@ -385,14 +410,13 @@ fun CaptureScreen(
                         if (uiState.hasGeminiKey && !uiState.settings.offlineOnly) {
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Using ${uiState.settings.geminiModel.displayName} · Auto-files & reviews",
+                                text = "${uiState.settings.geminiModel.displayName} · Auto-files & reviews",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
                     }
 
-                    // Companion Text Input
                     if (!voiceState.isListening) {
                         Spacer(modifier = Modifier.height(16.dp))
                         OutlinedTextField(
@@ -400,11 +424,11 @@ fun CaptureScreen(
                             onValueChange = onInputChange,
                             modifier = Modifier.fillMaxWidth(),
                             placeholder = {
-                                Text("Or type a note: \"New idea for App, plus call Rahul tomorrow\"")
+                                Text("Or type: \"New idea for App, call Rahul tomorrow\"")
                             },
                             minLines = 2,
                             maxLines = 4,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(16.dp),
                             trailingIcon = {
                                 if (inputText.isNotEmpty()) {
                                     IconButton(onClick = { onInputChange("") }) {
@@ -417,8 +441,10 @@ fun CaptureScreen(
                         Button(
                             onClick = onProcessText,
                             enabled = inputText.isNotBlank() && !isProcessing,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
+                            shape = RoundedCornerShape(14.dp)
                         ) {
                             Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
@@ -427,7 +453,8 @@ fun CaptureScreen(
                                     "Sort with Gemini AI & Review"
                                 } else {
                                     "Sort Note & Review"
-                                }
+                                },
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
@@ -435,18 +462,44 @@ fun CaptureScreen(
             }
         }
 
-        // Example hint when empty
-        if (uiState.entries.isEmpty()) {
+        // Subtle AI Brain link pill when memory exists
+        if (uiState.memoryFacts.isNotEmpty() || uiState.projectMemories.isNotEmpty()) {
             item {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { onOpenBrain() },
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                    shape = RoundedCornerShape(16.dp)
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("How it works:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                        Text("1. Tap the mic and speak freely for up to 1 full minute (pauses are fine!).", style = MaterialTheme.typography.bodyMedium)
-                        Text("2. Tap Finish & Sort (or wait for 1:00 auto-stop).", style = MaterialTheme.typography.bodyMedium)
-                        Text("3. Gemini splits your thoughts, moves each into Department › Project › Folder, and opens a visual review one by one.", style = MaterialTheme.typography.bodyMedium)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Psychology,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                "AI Brain: ${uiState.memoryFacts.size} rule(s) · ${uiState.projectMemories.count { it.scopeType == "PROJECT" }} project(s) learned",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Text(
+                            "View",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
             }
@@ -456,8 +509,18 @@ fun CaptureScreen(
         val recent = uiState.entries.take(6)
         if (recent.isNotEmpty()) {
             item {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text("Recent Captures", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Recent Captures", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "${uiState.entries.size} total",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             items(recent, key = { it.id }) { entry ->
                 EntryCard(
@@ -470,6 +533,61 @@ fun CaptureScreen(
                     onDateClick = { onQuickDateChange(entry) }
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun QuickStatTile(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.clip(RoundedCornerShape(14.dp)),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                fontWeight = FontWeight.ExtraBold,
+                color = accent
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun VoiceWaveformBars(amplitude: Float, color: Color) {
+    val weights = listOf(0.45f, 0.85f, 1.0f, 0.78f, 0.50f)
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.height(28.dp)
+    ) {
+        weights.forEachIndexed { idx, w ->
+            val target = (8f + (amplitude * 20f * w)).coerceIn(6f, 28f).dp
+            val h by animateDpAsState(targetValue = target, label = "bar_$idx")
+            Box(
+                modifier = Modifier
+                    .width(5.dp)
+                    .height(h)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(color)
+            )
         }
     }
 }

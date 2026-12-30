@@ -1,8 +1,10 @@
 package com.ideasapp.notifications
 
 import android.content.Context
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -14,8 +16,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Periodically investigates the user's accumulated notes, projects, and tone in the background
- * (default: once a day when at least 2 entries exist) using 1 Gemini request so the AI Brain
- * keeps growing sharper over days and months automatically.
+ * (default: once a day when connected and battery is not low, only when new notes exist).
  */
 class BrainStudyWorker(
     appContext: Context,
@@ -66,14 +67,19 @@ class BrainStudyWorker(
                 return
             }
 
-            // Default study window: 9:00 PM local time each evening
             val now = LocalDateTime.now()
             var target = now.withHour(21).withMinute(0).withSecond(0).withNano(0)
             if (!target.isAfter(now)) target = target.plusDays(1)
             val delayMin = Duration.between(now, target).toMinutes().coerceAtLeast(15)
 
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .setRequiresBatteryNotLow(true)
+                .build()
+
             val request = PeriodicWorkRequestBuilder<BrainStudyWorker>(24, TimeUnit.HOURS)
                 .setInitialDelay(delayMin, TimeUnit.MINUTES)
+                .setConstraints(constraints)
                 .build()
 
             wm.enqueueUniquePeriodicWork(

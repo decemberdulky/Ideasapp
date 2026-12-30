@@ -23,9 +23,9 @@ class ReminderScheduler(private val context: Context) {
         val dueMillis = entry.dueAtMillis ?: return
         if (!entry.reminderEnabled) return
         if (EntryStatus.fromString(entry.status) != EntryStatus.OPEN) return
-        if (dueMillis <= System.currentTimeMillis() - 60_000L) return
+        if (dueMillis <= System.currentTimeMillis()) return
 
-        val triggerAt = maxOf(dueMillis, System.currentTimeMillis() + 5_000L)
+        val triggerAt = dueMillis
         val pendingIntent = buildPendingIntent(entry.id, entry.notificationId) ?: return
         val manager = alarmManager ?: return
 

@@ -143,6 +143,19 @@ class VoiceCaptureManager(private val context: Context) {
         _state.value = _state.value.copy(errorMessage = null)
     }
 
+    fun cleanupOrphanedAudioFiles() {
+        runCatching {
+            val cutoff = System.currentTimeMillis() - 10 * 60_000L
+            context.cacheDir.listFiles { f ->
+                (f.name.startsWith("ideasapp_note_") || f.name.startsWith("capture_rk_")) && f.name.endsWith(".m4a")
+            }?.forEach { file ->
+                if (file != currentFile && file.lastModified() < cutoff) {
+                    file.delete()
+                }
+            }
+        }
+    }
+
     private fun startTimerLoop() {
         timerJob?.cancel()
         timerJob = scope.launch {
@@ -159,7 +172,7 @@ class VoiceCaptureManager(private val context: Context) {
                     finishAndProcess()
                     break
                 }
-                delay(100L)
+                delay(200L)
             }
         }
     }

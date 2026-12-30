@@ -1,13 +1,16 @@
 package com.ideasapp.notifications
 
+import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.ideasapp.MainActivity
 import com.ideasapp.R
 import com.ideasapp.data.local.EntryEntity
@@ -23,25 +26,23 @@ object NotificationHelper {
     const val TEST_NOTIFICATION_ID = 9002
 
     fun createChannels(context: Context) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = context.getSystemService(NotificationManager::class.java) ?: return
-            val reminderChannel = NotificationChannel(
-                CHANNEL_REMINDERS,
-                context.getString(R.string.channel_reminders_name),
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = context.getString(R.string.channel_reminders_desc)
-            }
-            val digestChannel = NotificationChannel(
-                CHANNEL_DIGEST,
-                context.getString(R.string.channel_digest_name),
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = context.getString(R.string.channel_digest_desc)
-            }
-            manager.createNotificationChannel(reminderChannel)
-            manager.createNotificationChannel(digestChannel)
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val reminderChannel = NotificationChannel(
+            CHANNEL_REMINDERS,
+            context.getString(R.string.channel_reminders_name),
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = context.getString(R.string.channel_reminders_desc)
         }
+        val digestChannel = NotificationChannel(
+            CHANNEL_DIGEST,
+            context.getString(R.string.channel_digest_name),
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = context.getString(R.string.channel_digest_desc)
+        }
+        manager.createNotificationChannel(reminderChannel)
+        manager.createNotificationChannel(digestChannel)
     }
 
     fun showDueReminder(
@@ -107,8 +108,13 @@ object NotificationHelper {
             .addAction(0, "Snooze +1d", snoozePending)
             .build()
 
-        runCatching {
-            NotificationManagerCompat.from(context).notify(entry.notificationId, notification)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        ) {
+            try {
+                NotificationManagerCompat.from(context).notify(entry.notificationId, notification)
+            } catch (_: SecurityException) {
+            }
         }
     }
 
@@ -138,15 +144,20 @@ object NotificationHelper {
 
         val notification = NotificationCompat.Builder(context, CHANNEL_DIGEST)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Your Ideasapp Schedule")
+            .setContentTitle("Your CAPTURE-RK Schedule")
             .setContentText(summaryParts.joinToString(" · "))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setContentIntent(openPending)
             .build()
 
-        runCatching {
-            NotificationManagerCompat.from(context).notify(DIGEST_NOTIFICATION_ID, notification)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        ) {
+            try {
+                NotificationManagerCompat.from(context).notify(DIGEST_NOTIFICATION_ID, notification)
+            } catch (_: SecurityException) {
+            }
         }
     }
 
@@ -154,13 +165,18 @@ object NotificationHelper {
         createChannels(context)
         val notification = NotificationCompat.Builder(context, CHANNEL_REMINDERS)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Ideasapp Reminder Ready")
+            .setContentTitle("CAPTURE-RK Reminder Ready")
             .setContentText("Local due-date notifications are working on this phone.")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .build()
-        runCatching {
-            NotificationManagerCompat.from(context).notify(TEST_NOTIFICATION_ID, notification)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        ) {
+            try {
+                NotificationManagerCompat.from(context).notify(TEST_NOTIFICATION_ID, notification)
+            } catch (_: SecurityException) {
+            }
         }
     }
 
